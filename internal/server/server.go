@@ -49,6 +49,7 @@ type Server struct {
 	rateLimiter *rateLimiter
 	authEnabled bool
 	apiKeys     map[string]struct{}
+	metrics     metrics
 }
 
 type Options struct {
@@ -75,6 +76,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("GET /v1/traces/{id}", s.handleGetTrace)
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
@@ -132,6 +134,7 @@ type chatCompletionRequest struct {
 }
 
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	s.metrics.requestsTotal.Add(1)
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20) // 2 MiB
 	defer r.Body.Close()
 
@@ -175,6 +178,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Stream {
+		s.metrics.streamRequests.Add(1)
 		s.handleStream(w, r, chatReq)
 		return
 	}
@@ -246,6 +250,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, req provid
 }
 
 func (s *Server) writeGatewayError(w http.ResponseWriter, err error) {
+	s.metrics.requestErrors.Add(1)
 	msg := err.Error()
 	status := http.StatusBadGateway
 	typ := "provider_error"
@@ -341,6 +346,7 @@ func (w *statusWriter) Unwrap() http.ResponseWriter {
 }
 
 func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
+	s.metrics.requestsTotal.Add(1)
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 	defer r.Body.Close()
 

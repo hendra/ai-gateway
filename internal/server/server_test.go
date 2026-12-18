@@ -447,3 +447,16 @@ func TestTraceEndpoint(t *testing.T) {
 		t.Fatalf("outcome=%v", resp["outcome"])
 	}
 }
+
+func TestMetrics(t *testing.T) {
+	srv := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "ai_gateway_requests_total") {
+		t.Fatalf("missing metric: %s", w.Body.String())
+	}
+}
