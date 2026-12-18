@@ -29,11 +29,23 @@ type UsageRecord struct {
 	Simulated        bool
 }
 
+type TraceRecord struct {
+	RequestID      string
+	Route          string
+	RequestedModel string
+	Provider       string
+	Model          string
+	Outcome        string
+	AttemptsJSON   string
+}
+
 type Server struct {
 	gateway     *gateway.Service
 	log         *slog.Logger
 	http        *http.Server
 	recordUsage func(context.Context, UsageRecord) error
+	recordTrace func(context.Context, TraceRecord) error
+	getTrace    func(context.Context, string) (TraceRecord, error)
 	rateLimiter *rateLimiter
 	authEnabled bool
 	apiKeys     map[string]struct{}
@@ -44,6 +56,8 @@ type Options struct {
 	ReadTimeout  time.Duration
 	WriteTimeout time.Duration
 	RecordUsage  func(context.Context, UsageRecord) error
+	RecordTrace  func(context.Context, TraceRecord) error
+	GetTrace     func(context.Context, string) (TraceRecord, error)
 	RateLimitRPM int
 	AuthEnabled  bool
 	APIKeys      []string
@@ -57,11 +71,12 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
 	mux.HandleFunc("GET /v1/models", s.handleModels)
+	mux.HandleFunc("GET /v1/traces/{id}", s.handleGetTrace)
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 
@@ -166,20 +181,25 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	resp, meta, err := s.gateway.ChatCompletion(r.Context(), chatReq)
 	if err != nil {
+		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")
 		s.writeGatewayError(w, err)
 		return
 	}
 	s.setRouteHeaders(w, meta)
-	s.recordUsageBestEffort(r.Context(), requestIDFromContext(r.Context()), meta, resp.Usage, "success", resp.Model)
+	rid := requestIDFromContext(r.Context())
+	s.recordUsageBestEffort(r.Context(), rid, meta, resp.Usage, "success", resp.Model)
+	s.recordTraceBestEffort(r.Context(), rid, req.Model, meta, "success", resp.Model)
 	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, req providers.ChatRequest) {
 	ch, meta, err := s.gateway.ChatCompletionStream(r.Context(), req)
 	if err != nil {
+		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")
 		s.writeGatewayError(w, err)
 		return
 	}
+	s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "success", req.Model)
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -423,5 +443,62 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) recordTraceBestEffort(ctx context.Context, requestID string, requestedModel string, meta gateway.ResultMeta, outcome string, finalModel string) {
+	if s.recordTrace == nil {
+		return
+	}
+	providerName := ""
+	for i := len(meta.Attempts) - 1; i >= 0; i-- {
+		if meta.Attempts[i].Status == "success" {
+			providerName = meta.Attempts[i].Provider
+			break
+		}
+	}
+	if providerName == "" && len(meta.Attempts) > 0 {
+		providerName = meta.Attempts[len(meta.Attempts)-1].Provider
+	}
+	attemptsJSON := "[]"
+	if b, err := json.Marshal(meta.Attempts); err == nil {
+		attemptsJSON = string(b)
+	}
+	_ = s.recordTrace(ctx, TraceRecord{
+		RequestID:      requestID,
+		Route:          meta.Route,
+		RequestedModel: requestedModel,
+		Provider:       providerName,
+		Model:          finalModel,
+		Outcome:        outcome,
+		AttemptsJSON:   attemptsJSON,
+	})
+}
+
+func (s *Server) handleGetTrace(w http.ResponseWriter, r *http.Request) {
+	if s.getTrace == nil {
+		writeAPIError(w, http.StatusNotFound, "not_found", "trace store not configured")
+		return
+	}
+	id := r.PathValue("id")
+	if strings.TrimSpace(id) == "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "trace id is required")
+		return
+	}
+	t, err := s.getTrace(r.Context(), id)
+	if err != nil {
+		writeAPIError(w, http.StatusNotFound, "not_found", "trace not found")
+		return
+	}
+	var attempts any
+	_ = json.Unmarshal([]byte(t.AttemptsJSON), &attempts)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"request_id":      t.RequestID,
+		"route":           t.Route,
+		"requested_model": t.RequestedModel,
+		"provider":        t.Provider,
+		"model":           t.Model,
+		"outcome":         t.Outcome,
+		"attempts":        attempts,
 	})
 }

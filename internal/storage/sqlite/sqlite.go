@@ -146,3 +146,32 @@ func (s *Store) RecordUsage(ctx context.Context, r UsageRecord) error {
 	)
 	return err
 }
+
+type TraceRecord struct {
+	RequestID      string
+	Route          string
+	RequestedModel string
+	Provider       string
+	Model          string
+	Outcome        string
+	AttemptsJSON   string
+}
+
+func (s *Store) RecordTrace(ctx context.Context, t TraceRecord) error {
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO routing_traces (request_id, route, requested_model, provider, model, outcome, attempts_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(request_id) DO UPDATE SET outcome=excluded.outcome, attempts_json=excluded.attempts_json`,
+		t.RequestID, t.Route, t.RequestedModel, t.Provider, t.Model, t.Outcome, t.AttemptsJSON,
+	)
+	return err
+}
+
+func (s *Store) GetTrace(ctx context.Context, requestID string) (TraceRecord, error) {
+	var t TraceRecord
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT request_id, route, requested_model, provider, model, outcome, attempts_json
+		FROM routing_traces WHERE request_id = ?`, requestID).
+		Scan(&t.RequestID, &t.Route, &t.RequestedModel, &t.Provider, &t.Model, &t.Outcome, &t.AttemptsJSON)
+	return t, err
+}

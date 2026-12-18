@@ -400,3 +400,50 @@ func TestAuthRequired(t *testing.T) {
 		t.Fatalf("status=%d body=%s", w2.Code, w2.Body.String())
 	}
 }
+
+func TestTraceEndpoint(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	traces := map[string]TraceRecord{}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		RecordTrace: func(_ context.Context, tr TraceRecord) error { traces[tr.RequestID] = tr; return nil },
+		GetTrace: func(_ context.Context, id string) (TraceRecord, error) {
+			tr, ok := traces[id]
+			if !ok {
+				return TraceRecord{}, context.DeadlineExceeded
+			}
+			return tr, nil
+		},
+	})
+	// make request
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	rid := w.Header().Get("X-Request-ID")
+	if rid == "" {
+		t.Fatalf("missing request id")
+	}
+	// fetch trace
+	req2 := httptest.NewRequest(http.MethodGet, "/v1/traces/"+rid, nil)
+	w2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("trace status=%d body=%s", w2.Code, w2.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w2.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp["outcome"] != "success" {
+		t.Fatalf("outcome=%v", resp["outcome"])
+	}
+}

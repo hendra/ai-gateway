@@ -126,6 +126,8 @@ func runStart(args []string) {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 
 	var recordUsage func(context.Context, server.UsageRecord) error
+	var recordTrace func(context.Context, server.TraceRecord) error
+	var getTrace func(context.Context, string) (server.TraceRecord, error)
 	if cfg.Storage.Driver == "sqlite" {
 		store, err := sqlite.Open(cfg.Storage.DSN)
 		if err != nil {
@@ -149,6 +151,24 @@ func runStart(args []string) {
 				Simulated:        r.Simulated,
 			})
 		}
+		recordTrace = func(ctx context.Context, t server.TraceRecord) error {
+			return store.RecordTrace(ctx, sqlite.TraceRecord{
+				RequestID:      t.RequestID,
+				Route:          t.Route,
+				RequestedModel: t.RequestedModel,
+				Provider:       t.Provider,
+				Model:          t.Model,
+				Outcome:        t.Outcome,
+				AttemptsJSON:   t.AttemptsJSON,
+			})
+		}
+		getTrace = func(ctx context.Context, id string) (server.TraceRecord, error) {
+			t, err := store.GetTrace(ctx, id)
+			if err != nil {
+				return server.TraceRecord{}, err
+			}
+			return server.TraceRecord{RequestID: t.RequestID, Route: t.Route, RequestedModel: t.RequestedModel, Provider: t.Provider, Model: t.Model, Outcome: t.Outcome, AttemptsJSON: t.AttemptsJSON}, nil
+		}
 	}
 
 	gw, err := gateway.New(cfg)
@@ -162,6 +182,8 @@ func runStart(args []string) {
 		ReadTimeout:  cfg.Server.ReadTimeout,
 		WriteTimeout: cfg.Server.WriteTimeout,
 		RecordUsage:  recordUsage,
+		RecordTrace:  recordTrace,
+		GetTrace:     getTrace,
 		RateLimitRPM: cfg.Server.RateLimitRPM,
 		AuthEnabled:  cfg.Auth.Enabled,
 		APIKeys:      cfg.Auth.APIKeys,
