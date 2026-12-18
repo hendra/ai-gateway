@@ -505,3 +505,29 @@ func TestAuthWithLookup(t *testing.T) {
 		t.Fatalf("status=%d body=%s", w2.Code, w2.Body.String())
 	}
 }
+
+func TestUsageExport(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		ListUsageRecords: func(_ context.Context, projectID string, limit int) ([]UsageRecordRow, error) {
+			return []UsageRecordRow{{RequestID: "r1", ProjectID: projectID, Provider: "mock", Model: "m", TotalTokens: 3, Outcome: "success"}}, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/v1/usage/export?project_id=p1&format=csv", nil)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "request_id,project_id") {
+		t.Fatalf("missing csv header: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "r1,p1") {
+		t.Fatalf("missing row: %s", w.Body.String())
+	}
+}

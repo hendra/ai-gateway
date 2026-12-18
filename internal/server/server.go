@@ -50,6 +50,21 @@ type UsageSummary struct {
 	CostMinorUnits   int64 `json:"estimated_cost_minor_units"`
 }
 
+type UsageRecordRow struct {
+	RequestID        string `json:"request_id"`
+	ProjectID        string `json:"project_id"`
+	Provider         string `json:"provider"`
+	Model            string `json:"model"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+	CostMinorUnits   int64  `json:"estimated_cost_minor_units"`
+	Currency         string `json:"currency"`
+	Outcome          string `json:"outcome"`
+	Simulated        bool   `json:"simulated"`
+	CreatedAt        string `json:"created_at"`
+}
+
 type AuthLookupResult struct {
 	KeyID     string
 	ProjectID string
@@ -58,32 +73,34 @@ type AuthLookupResult struct {
 }
 
 type Server struct {
-	gateway         *gateway.Service
-	log             *slog.Logger
-	http            *http.Server
-	recordUsage     func(context.Context, UsageRecord) error
-	recordTrace     func(context.Context, TraceRecord) error
-	getTrace        func(context.Context, string) (TraceRecord, error)
-	getUsageSummary func(context.Context) (UsageSummary, error)
-	lookupAPIKey    func(context.Context, string) (AuthLookupResult, error)
-	rateLimiter     *rateLimiter
-	authEnabled     bool
-	apiKeys         map[string]struct{}
-	metrics         metrics
+	gateway          *gateway.Service
+	log              *slog.Logger
+	http             *http.Server
+	recordUsage      func(context.Context, UsageRecord) error
+	recordTrace      func(context.Context, TraceRecord) error
+	getTrace         func(context.Context, string) (TraceRecord, error)
+	getUsageSummary  func(context.Context) (UsageSummary, error)
+	listUsageRecords func(context.Context, string, int) ([]UsageRecordRow, error)
+	lookupAPIKey     func(context.Context, string) (AuthLookupResult, error)
+	rateLimiter      *rateLimiter
+	authEnabled      bool
+	apiKeys          map[string]struct{}
+	metrics          metrics
 }
 
 type Options struct {
-	Addr            string
-	ReadTimeout     time.Duration
-	WriteTimeout    time.Duration
-	RecordUsage     func(context.Context, UsageRecord) error
-	RecordTrace     func(context.Context, TraceRecord) error
-	GetTrace        func(context.Context, string) (TraceRecord, error)
-	GetUsageSummary func(context.Context) (UsageSummary, error)
-	LookupAPIKey    func(context.Context, string) (AuthLookupResult, error)
-	RateLimitRPM    int
-	AuthEnabled     bool
-	APIKeys         []string
+	Addr             string
+	ReadTimeout      time.Duration
+	WriteTimeout     time.Duration
+	RecordUsage      func(context.Context, UsageRecord) error
+	RecordTrace      func(context.Context, TraceRecord) error
+	GetTrace         func(context.Context, string) (TraceRecord, error)
+	GetUsageSummary  func(context.Context) (UsageSummary, error)
+	ListUsageRecords func(context.Context, string, int) ([]UsageRecordRow, error)
+	LookupAPIKey     func(context.Context, string) (AuthLookupResult, error)
+	RateLimitRPM     int
+	AuthEnabled      bool
+	APIKeys          []string
 }
 
 func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
@@ -94,7 +111,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, lookupAPIKey: opts.LookupAPIKey, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
@@ -102,6 +119,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("GET /v1/traces/{id}", s.handleGetTrace)
 	mux.HandleFunc("GET /v1/usage/summary", s.handleUsageSummary)
+	mux.HandleFunc("GET /v1/usage/export", s.handleUsageExport)
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 
@@ -569,4 +587,36 @@ func (s *Server) handleUsageSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, summary)
+}
+
+func (s *Server) handleUsageExport(w http.ResponseWriter, r *http.Request) {
+	if s.listUsageRecords == nil {
+		writeAPIError(w, http.StatusNotFound, "not_found", "usage store not configured")
+		return
+	}
+	projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
+	if authProjectID, _ := r.Context().Value(authProjectIDKey).(string); authProjectID != "" {
+		projectID = authProjectID
+	}
+	limit := 100
+	if v := strings.TrimSpace(r.URL.Query().Get("limit")); v != "" {
+		fmt.Sscanf(v, "%d", &limit)
+	}
+	rows, err := s.listUsageRecords(r.Context(), projectID, limit)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to read usage records")
+		return
+	}
+	format := strings.TrimSpace(r.URL.Query().Get("format"))
+	if format == "csv" {
+		w.Header().Set("Content-Type", "text/csv")
+		w.Header().Set("Content-Disposition", "attachment; filename=usage-export.csv")
+		_, _ = fmt.Fprintln(w, "request_id,project_id,provider,model,prompt_tokens,completion_tokens,total_tokens,estimated_cost_minor_units,currency,outcome,simulated,created_at")
+		for _, row := range rows {
+			_, _ = fmt.Fprintf(w, "%s,%s,%s,%s,%d,%d,%d,%d,%s,%s,%t,%s\n",
+				row.RequestID, row.ProjectID, row.Provider, row.Model, row.PromptTokens, row.CompletionTokens, row.TotalTokens, row.CostMinorUnits, row.Currency, row.Outcome, row.Simulated, row.CreatedAt)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": rows})
 }

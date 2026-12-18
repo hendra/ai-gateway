@@ -141,6 +141,7 @@ func runStart(args []string) {
 	var recordTrace func(context.Context, server.TraceRecord) error
 	var getTrace func(context.Context, string) (server.TraceRecord, error)
 	var getUsageSummary func(context.Context) (server.UsageSummary, error)
+	var listUsageRecords func(context.Context, string, int) ([]server.UsageRecordRow, error)
 	var lookupAPIKey func(context.Context, string) (server.AuthLookupResult, error)
 	if cfg.Storage.Driver == "sqlite" {
 		store, err := sqlite.Open(cfg.Storage.DSN)
@@ -191,6 +192,17 @@ func runStart(args []string) {
 			}
 			return server.UsageSummary{Requests: s.Requests, PromptTokens: s.PromptTokens, CompletionTokens: s.CompletionTokens, TotalTokens: s.TotalTokens, CostMinorUnits: s.CostMinorUnits}, nil
 		}
+		listUsageRecords = func(ctx context.Context, projectID string, limit int) ([]server.UsageRecordRow, error) {
+			rows, err := store.ListUsageRecords(ctx, projectID, limit)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]server.UsageRecordRow, 0, len(rows))
+			for _, r := range rows {
+				out = append(out, server.UsageRecordRow{RequestID: r.RequestID, ProjectID: r.ProjectID, Provider: r.Provider, Model: r.Model, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens, TotalTokens: r.TotalTokens, CostMinorUnits: r.CostMinorUnits, Currency: r.Currency, Outcome: r.Outcome, Simulated: r.Simulated, CreatedAt: r.CreatedAt})
+			}
+			return out, nil
+		}
 		lookupAPIKey = func(ctx context.Context, hash string) (server.AuthLookupResult, error) {
 			k, err := store.LookupAPIKey(ctx, hash)
 			if err != nil {
@@ -210,17 +222,18 @@ func runStart(args []string) {
 	}
 
 	srv := server.New(gw, log, server.Options{
-		Addr:            cfg.ListenAddr(),
-		ReadTimeout:     cfg.Server.ReadTimeout,
-		WriteTimeout:    cfg.Server.WriteTimeout,
-		RecordUsage:     recordUsage,
-		RecordTrace:     recordTrace,
-		GetTrace:        getTrace,
-		GetUsageSummary: getUsageSummary,
-		LookupAPIKey:    lookupAPIKey,
-		RateLimitRPM:    cfg.Server.RateLimitRPM,
-		AuthEnabled:     cfg.Auth.Enabled,
-		APIKeys:         cfg.Auth.APIKeys,
+		Addr:             cfg.ListenAddr(),
+		ReadTimeout:      cfg.Server.ReadTimeout,
+		WriteTimeout:     cfg.Server.WriteTimeout,
+		RecordUsage:      recordUsage,
+		RecordTrace:      recordTrace,
+		GetTrace:         getTrace,
+		GetUsageSummary:  getUsageSummary,
+		ListUsageRecords: listUsageRecords,
+		LookupAPIKey:     lookupAPIKey,
+		RateLimitRPM:     cfg.Server.RateLimitRPM,
+		AuthEnabled:      cfg.Auth.Enabled,
+		APIKeys:          cfg.Auth.APIKeys,
 	})
 
 	errCh := make(chan error, 1)

@@ -51,7 +51,7 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 
 1. [done] Use SQLite-stored API keys for inference auth (hash lookup, revoked check), keep static config keys as fallback; add tests.
 2. [done] Add project attribution to usage/trace records from authenticated key; enforce basic trace project scoping.
-3. Add usage export endpoint (`/v1/usage/export` CSV/JSON) and usage list filters.
+3. [done] Add usage export endpoint (`/v1/usage/export` CSV/JSON) and usage list filters (project_id, limit).
 4. Add pricing registry + decimal-safe cost estimate fields (unknown price handled explicitly).
 5. Add budget config + in-memory reservation/settle basics and concurrency tests.
 6. Add Anthropic/Gemini/Ollama adapters with mock contract tests.
@@ -62,7 +62,7 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 
 ## Resume note
 
-- Last completed: project attribution for traces + basic trace project scoping (commit 11e8f07).
+- Last completed: usage export endpoint with project filter (task 3).
 - Working tree was clean after push.
-- Next exact task: implement task 3 (usage export endpoint with project filter) in `internal/server` + `internal/storage/sqlite` + tests.
+- Next exact task: implement task 4 (pricing registry + decimal-safe cost estimate fields, unknown price handled explicitly) in `internal/pricing` + config/gateway/server + tests.
 - Use `CGO_ENABLED=0` with `/usr/local/go/bin/go` for build/test on this host.

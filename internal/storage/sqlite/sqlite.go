@@ -248,3 +248,49 @@ func (s *Store) LookupAPIKey(ctx context.Context, keyHash string) (APIKey, error
 		Scan(&k.ID, &k.ProjectID, &k.Name, &k.Prefix, &k.KeyHash, &k.CreatedAt, &k.RevokedAt)
 	return k, err
 }
+
+type UsageRecordRow struct {
+	RequestID        string `json:"request_id"`
+	ProjectID        string `json:"project_id"`
+	Provider         string `json:"provider"`
+	Model            string `json:"model"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+	CostMinorUnits   int64  `json:"estimated_cost_minor_units"`
+	Currency         string `json:"currency"`
+	Outcome          string `json:"outcome"`
+	Simulated        bool   `json:"simulated"`
+	CreatedAt        string `json:"created_at"`
+}
+
+func (s *Store) ListUsageRecords(ctx context.Context, projectID string, limit int) ([]UsageRecordRow, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+	q := `SELECT request_id, COALESCE(project_id,''), provider, model, prompt_tokens, completion_tokens, total_tokens, estimated_cost_minor_units, currency, outcome, simulated, created_at
+		FROM usage_records`
+	args := []any{}
+	if strings.TrimSpace(projectID) != "" {
+		q += ` WHERE project_id = ?`
+		args = append(args, projectID)
+	}
+	q += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UsageRecordRow
+	for rows.Next() {
+		var r UsageRecordRow
+		var sim int
+		if err := rows.Scan(&r.RequestID, &r.ProjectID, &r.Provider, &r.Model, &r.PromptTokens, &r.CompletionTokens, &r.TotalTokens, &r.CostMinorUnits, &r.Currency, &r.Outcome, &sim, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		r.Simulated = sim == 1
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
