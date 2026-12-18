@@ -69,3 +69,66 @@ func TestValidateRejectsUnsupportedMode(t *testing.T) {
 		t.Fatal("expected validation error")
 	}
 }
+
+func TestValidatePricingValid(t *testing.T) {
+	cfg := Default()
+	cfg.Pricing = []PricingConfig{{Provider: "mock", Model: "mock-model", InputPer1KMinor: 10, OutputPer1KMinor: 20, Currency: "usd"}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestValidatePricingRejectsNegative(t *testing.T) {
+	cfg := Default()
+	cfg.Pricing = []PricingConfig{{Provider: "mock", Model: "mock-model", InputPer1KMinor: -1, OutputPer1KMinor: 0, Currency: "USD"}}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error")
+	}
+}
+
+func TestValidatePricingRejectsDuplicate(t *testing.T) {
+	cfg := Default()
+	cfg.Pricing = []PricingConfig{
+		{Provider: "mock", Model: "mock-model", InputPer1KMinor: 1, OutputPer1KMinor: 1, Currency: "USD"},
+		{Provider: "Mock", Model: "MOCK-MODEL", InputPer1KMinor: 2, OutputPer1KMinor: 2, Currency: "USD"},
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error")
+	}
+}
+
+func TestLoadNormalizesPricingCurrency(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	content := `providers:
+  mock:
+    type: mock
+    model: mock-model
+routes:
+  default:
+    strategy: priority
+    targets:
+      - provider: mock
+        model: mock-model
+pricing:
+  - provider: " mock "
+    model: " mock-model "
+    input_per_1k_minor: 1
+    output_per_1k_minor: 2
+    currency: ""
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(cfg.Pricing) != 1 {
+		t.Fatalf("pricing len=%d", len(cfg.Pricing))
+	}
+	p := cfg.Pricing[0]
+	if p.Provider != "mock" || p.Model != "mock-model" || p.Currency != "USD" {
+		t.Fatalf("unexpected pricing: %+v", p)
+	}
+}

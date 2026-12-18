@@ -16,7 +16,16 @@ type Config struct {
 	Auth      AuthConfig                `yaml:"auth"`
 	Providers map[string]ProviderConfig `yaml:"providers"`
 	Routes    map[string]RouteConfig    `yaml:"routes"`
+	Pricing   []PricingConfig           `yaml:"pricing"`
 	Logging   LoggingConfig             `yaml:"logging"`
+}
+
+type PricingConfig struct {
+	Provider         string `yaml:"provider"`
+	Model            string `yaml:"model"`
+	InputPer1KMinor  int64  `yaml:"input_per_1k_minor"`
+	OutputPer1KMinor int64  `yaml:"output_per_1k_minor"`
+	Currency         string `yaml:"currency"`
 }
 
 type AuthConfig struct {
@@ -125,6 +134,14 @@ func applyDefaults(cfg *Config) {
 	if cfg.Logging.Level == "" {
 		cfg.Logging.Level = d.Logging.Level
 	}
+	for i := range cfg.Pricing {
+		cfg.Pricing[i].Provider = strings.TrimSpace(cfg.Pricing[i].Provider)
+		cfg.Pricing[i].Model = strings.TrimSpace(cfg.Pricing[i].Model)
+		cfg.Pricing[i].Currency = strings.ToUpper(strings.TrimSpace(cfg.Pricing[i].Currency))
+		if cfg.Pricing[i].Currency == "" {
+			cfg.Pricing[i].Currency = "USD"
+		}
+	}
 }
 
 func (c Config) Validate() error {
@@ -188,6 +205,34 @@ func (c Config) Validate() error {
 	}
 	if c.Auth.Enabled && len(c.Auth.APIKeys) == 0 {
 		errs = append(errs, "auth.enabled is true but no auth.api_keys configured")
+	}
+	seenPrices := map[string]struct{}{}
+	for i, p := range c.Pricing {
+		provider := strings.TrimSpace(p.Provider)
+		model := strings.TrimSpace(p.Model)
+		if provider == "" {
+			errs = append(errs, fmt.Sprintf("pricing[%d].provider is required", i))
+		}
+		if model == "" {
+			errs = append(errs, fmt.Sprintf("pricing[%d].model is required", i))
+		}
+		if p.InputPer1KMinor < 0 || p.OutputPer1KMinor < 0 {
+			errs = append(errs, fmt.Sprintf("pricing[%d] prices must be non-negative", i))
+		}
+		cur := strings.TrimSpace(p.Currency)
+		if cur == "" {
+			cur = "USD"
+		}
+		if len(cur) != 3 {
+			errs = append(errs, fmt.Sprintf("pricing[%d].currency must be a 3-letter code", i))
+		}
+		k := strings.ToLower(provider) + "::" + strings.ToLower(model)
+		if provider != "" && model != "" {
+			if _, exists := seenPrices[k]; exists {
+				errs = append(errs, fmt.Sprintf("pricing[%d] duplicates provider/model %s/%s", i, provider, model))
+			}
+			seenPrices[k] = struct{}{}
+		}
 	}
 	if len(errs) > 0 {
 		return errors.New("config validation failed: " + strings.Join(errs, "; "))

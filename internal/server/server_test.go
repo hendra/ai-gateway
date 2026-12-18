@@ -531,3 +531,73 @@ func TestUsageExport(t *testing.T) {
 		t.Fatalf("missing row: %s", w.Body.String())
 	}
 }
+
+func TestUsageRecordingIncludesCostEstimate(t *testing.T) {
+	cfg := config.Default()
+	// Default route uses mock provider/model "mock"/"mock-model"
+	cfg.Pricing = []config.PricingConfig{{
+		Provider:         "mock",
+		Model:            "mock-model",
+		InputPer1KMinor:  10,
+		OutputPer1KMinor: 20,
+		Currency:         "USD",
+	}}
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	var got UsageRecord
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		RecordUsage: func(_ context.Context, r UsageRecord) error { got = r; return nil },
+	})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !got.CostKnown {
+		t.Fatalf("expected known cost, got %+v", got)
+	}
+	if got.Currency != "USD" {
+		t.Fatalf("currency=%q", got.Currency)
+	}
+	// mock usage: prompt 2, completion 5 (see mock provider)
+	// ceil(2*10/1000) + ceil(5*20/1000) = 1 + 1 = 2
+	if got.CostMinorUnits != 2 {
+		t.Fatalf("cost_minor_units=%d record=%+v", got.CostMinorUnits, got)
+	}
+	if got.Provider != "mock" || got.Model != "mock-model" {
+		t.Fatalf("provider/model=%s/%s", got.Provider, got.Model)
+	}
+}
+
+func TestUsageRecordingUnknownPriceIsExplicit(t *testing.T) {
+	cfg := config.Default() // no pricing configured
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	var got UsageRecord
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		RecordUsage: func(_ context.Context, r UsageRecord) error { got = r; return nil },
+	})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if got.CostKnown {
+		t.Fatalf("expected unknown cost when pricing missing, got %+v", got)
+	}
+	if got.CostMinorUnits != 0 {
+		t.Fatalf("unknown cost must not be recorded as nonzero: %+v", got)
+	}
+}

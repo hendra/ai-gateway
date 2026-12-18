@@ -26,6 +26,7 @@ type UsageRecord struct {
 	CompletionTokens int
 	TotalTokens      int
 	CostMinorUnits   int64
+	CostKnown        bool
 	Currency         string
 	Outcome          string
 	Simulated        bool
@@ -48,6 +49,8 @@ type UsageSummary struct {
 	CompletionTokens int64 `json:"completion_tokens"`
 	TotalTokens      int64 `json:"total_tokens"`
 	CostMinorUnits   int64 `json:"estimated_cost_minor_units"`
+	PricedRequests   int64 `json:"priced_requests"`
+	UnpricedRequests int64 `json:"unpriced_requests"`
 }
 
 type UsageRecordRow struct {
@@ -59,6 +62,7 @@ type UsageRecordRow struct {
 	CompletionTokens int64  `json:"completion_tokens"`
 	TotalTokens      int64  `json:"total_tokens"`
 	CostMinorUnits   int64  `json:"estimated_cost_minor_units"`
+	CostKnown        bool   `json:"cost_known"`
 	Currency         string `json:"currency"`
 	Outcome          string `json:"outcome"`
 	Simulated        bool   `json:"simulated"`
@@ -414,10 +418,14 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, meta, err := s.gateway.Embeddings(r.Context(), req)
 	if err != nil {
+		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")
 		s.writeGatewayError(w, err)
 		return
 	}
 	s.setRouteHeaders(w, meta)
+	rid := requestIDFromContext(r.Context())
+	s.recordUsageBestEffort(r.Context(), rid, meta, &resp.Usage, "success", resp.Model)
+	s.recordTraceBestEffort(r.Context(), rid, req.Model, meta, "success", resp.Model)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -447,6 +455,16 @@ func (s *Server) recordUsageBestEffort(ctx context.Context, requestID string, me
 		rec.PromptTokens = usage.PromptTokens
 		rec.CompletionTokens = usage.CompletionTokens
 		rec.TotalTokens = usage.TotalTokens
+		est := s.gateway.EstimateCost(providerName, model, rec.PromptTokens, rec.CompletionTokens)
+		rec.CostMinorUnits = est.CostMinorUnits
+		rec.CostKnown = est.Known
+		if est.Currency != "" {
+			rec.Currency = est.Currency
+		}
+	} else {
+		// Usage missing: cost cannot be reliably estimated.
+		rec.CostKnown = false
+		rec.Currency = "USD"
 	}
 	// best effort, do not block response
 	_ = s.recordUsage(ctx, rec)
@@ -611,10 +629,10 @@ func (s *Server) handleUsageExport(w http.ResponseWriter, r *http.Request) {
 	if format == "csv" {
 		w.Header().Set("Content-Type", "text/csv")
 		w.Header().Set("Content-Disposition", "attachment; filename=usage-export.csv")
-		_, _ = fmt.Fprintln(w, "request_id,project_id,provider,model,prompt_tokens,completion_tokens,total_tokens,estimated_cost_minor_units,currency,outcome,simulated,created_at")
+		_, _ = fmt.Fprintln(w, "request_id,project_id,provider,model,prompt_tokens,completion_tokens,total_tokens,estimated_cost_minor_units,cost_known,currency,outcome,simulated,created_at")
 		for _, row := range rows {
-			_, _ = fmt.Fprintf(w, "%s,%s,%s,%s,%d,%d,%d,%d,%s,%s,%t,%s\n",
-				row.RequestID, row.ProjectID, row.Provider, row.Model, row.PromptTokens, row.CompletionTokens, row.TotalTokens, row.CostMinorUnits, row.Currency, row.Outcome, row.Simulated, row.CreatedAt)
+			_, _ = fmt.Fprintf(w, "%s,%s,%s,%s,%d,%d,%d,%d,%t,%s,%s,%t,%s\n",
+				row.RequestID, row.ProjectID, row.Provider, row.Model, row.PromptTokens, row.CompletionTokens, row.TotalTokens, row.CostMinorUnits, row.CostKnown, row.Currency, row.Outcome, row.Simulated, row.CreatedAt)
 		}
 		return
 	}

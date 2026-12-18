@@ -52,8 +52,8 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 1. [done] Use SQLite-stored API keys for inference auth (hash lookup, revoked check), keep static config keys as fallback; add tests.
 2. [done] Add project attribution to usage/trace records from authenticated key; enforce basic trace project scoping.
 3. [done] Add usage export endpoint (`/v1/usage/export` CSV/JSON) and usage list filters (project_id, limit).
-4. [in progress] Add pricing registry + decimal-safe cost estimate fields (unknown price handled explicitly). Registry package added; wiring into config/gateway/usage pending.
-5. Add budget config + in-memory reservation/settle basics and concurrency tests.
+4. [done] Pricing registry wired into config (`pricing`), gateway cost estimation, and usage recording. Cost is decimal-safe minor units; unknown price recorded as `cost_known=false` with zero amount (never treated as known zero). Usage summary/export include cost-known fields.
+5. [in progress] Add budget config + in-memory reservation/settle basics and concurrency tests.
 6. Add Anthropic/Gemini/Ollama adapters with mock contract tests.
 7. Add config plan/diff/apply/rollback CLI basics.
 8. Scaffold embedded dashboard app and API endpoints.
@@ -62,7 +62,7 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 
 ## Resume note
 
-- Last completed: usage export endpoint with project filter (task 3).
-- Working tree was clean after push.
-- Next exact task: wire pricing registry into config (`pricing` section), gateway cost estimation, and usage recording (cost_minor_units/currency/known-unknown) with tests.
+- Last completed: pricing registry integration (task 4) with tests.
+- Next exact task: budget config + in-memory reservation/settle basics and concurrency tests (task 5).
+- Keep migrations in sync: `internal/storage/sqlite/migrations/` (embedded) and `migrations/sqlite/` (project copy).
 - Use `CGO_ENABLED=0` with `/usr/local/go/bin/go` for build/test on this host.

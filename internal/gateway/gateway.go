@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ai-gateway/ai-gateway/internal/config"
+	"github.com/ai-gateway/ai-gateway/internal/pricing"
 	"github.com/ai-gateway/ai-gateway/internal/providers"
 	"github.com/ai-gateway/ai-gateway/internal/providers/mock"
 	"github.com/ai-gateway/ai-gateway/internal/providers/openai"
@@ -33,6 +34,7 @@ type Service struct {
 	router    *routing.Router
 	providers map[string]providers.Provider
 	breakers  map[string]*resilience.CircuitBreaker
+	pricing   *pricing.Registry
 }
 
 func New(cfg config.Config) (*Service, error) {
@@ -41,6 +43,16 @@ func New(cfg config.Config) (*Service, error) {
 		router:    routing.New(cfg.Routes),
 		providers: map[string]providers.Provider{},
 		breakers:  map[string]*resilience.CircuitBreaker{},
+		pricing:   pricing.New(),
+	}
+	for _, p := range cfg.Pricing {
+		svc.pricing.Set(pricing.ModelPrice{
+			Provider:         p.Provider,
+			Model:            p.Model,
+			InputPer1KMinor:  pricing.MoneyMinor(p.InputPer1KMinor),
+			OutputPer1KMinor: pricing.MoneyMinor(p.OutputPer1KMinor),
+			Currency:         p.Currency,
+		})
 	}
 	for name, p := range cfg.Providers {
 		switch p.Type {
@@ -226,6 +238,13 @@ func sortStrings(s []string) {
 			}
 		}
 	}
+}
+
+func (s *Service) EstimateCost(provider, model string, promptTokens, completionTokens int) pricing.Estimate {
+	if s == nil || s.pricing == nil {
+		return pricing.Estimate{Known: false, Currency: "USD", Reason: "pricing_not_configured"}
+	}
+	return s.pricing.Estimate(provider, model, promptTokens, completionTokens)
 }
 
 func isRetryable(err error) bool {

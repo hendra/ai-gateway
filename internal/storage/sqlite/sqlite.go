@@ -121,6 +121,7 @@ type UsageRecord struct {
 	CompletionTokens int
 	TotalTokens      int
 	CostMinorUnits   int64
+	CostKnown        bool
 	Currency         string
 	Outcome          string
 	Simulated        bool
@@ -134,15 +135,26 @@ func (s *Store) RecordUsage(ctx context.Context, r UsageRecord) error {
 	if r.Simulated {
 		sim = 1
 	}
+	known := 0
+	cost := r.CostMinorUnits
+	if r.CostKnown {
+		known = 1
+		if cost < 0 {
+			cost = 0
+		}
+	} else {
+		// Unknown price must not be recorded as a known zero-cost charge.
+		cost = 0
+	}
 	_, err := s.DB.ExecContext(ctx, `
 		INSERT INTO usage_records (
 			id, request_id, project_id, provider, model, prompt_tokens, completion_tokens, total_tokens,
-			estimated_cost_minor_units, currency, outcome, simulated
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			estimated_cost_minor_units, cost_known, currency, outcome, simulated
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		fmt.Sprintf("ur_%d", time.Now().UnixNano()),
 		r.RequestID, r.ProjectID, r.Provider, r.Model,
 		r.PromptTokens, r.CompletionTokens, r.TotalTokens,
-		r.CostMinorUnits, r.Currency, r.Outcome, sim,
+		cost, known, r.Currency, r.Outcome, sim,
 	)
 	return err
 }
@@ -183,13 +195,22 @@ type UsageSummary struct {
 	CompletionTokens int64 `json:"completion_tokens"`
 	TotalTokens      int64 `json:"total_tokens"`
 	CostMinorUnits   int64 `json:"estimated_cost_minor_units"`
+	PricedRequests   int64 `json:"priced_requests"`
+	UnpricedRequests int64 `json:"unpriced_requests"`
 }
 
 func (s *Store) UsageSummary(ctx context.Context) (UsageSummary, error) {
 	var out UsageSummary
 	err := s.DB.QueryRowContext(ctx, `
-		SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0), COALESCE(SUM(estimated_cost_minor_units),0)
-		FROM usage_records`).Scan(&out.Requests, &out.PromptTokens, &out.CompletionTokens, &out.TotalTokens, &out.CostMinorUnits)
+		SELECT
+			COUNT(*),
+			COALESCE(SUM(prompt_tokens),0),
+			COALESCE(SUM(completion_tokens),0),
+			COALESCE(SUM(total_tokens),0),
+			COALESCE(SUM(CASE WHEN cost_known = 1 THEN estimated_cost_minor_units ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN cost_known = 1 THEN 1 ELSE 0 END),0),
+			COALESCE(SUM(CASE WHEN cost_known = 0 THEN 1 ELSE 0 END),0)
+		FROM usage_records`).Scan(&out.Requests, &out.PromptTokens, &out.CompletionTokens, &out.TotalTokens, &out.CostMinorUnits, &out.PricedRequests, &out.UnpricedRequests)
 	return out, err
 }
 
@@ -258,6 +279,7 @@ type UsageRecordRow struct {
 	CompletionTokens int64  `json:"completion_tokens"`
 	TotalTokens      int64  `json:"total_tokens"`
 	CostMinorUnits   int64  `json:"estimated_cost_minor_units"`
+	CostKnown        bool   `json:"cost_known"`
 	Currency         string `json:"currency"`
 	Outcome          string `json:"outcome"`
 	Simulated        bool   `json:"simulated"`
@@ -268,7 +290,7 @@ func (s *Store) ListUsageRecords(ctx context.Context, projectID string, limit in
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
-	q := `SELECT request_id, COALESCE(project_id,''), provider, model, prompt_tokens, completion_tokens, total_tokens, estimated_cost_minor_units, currency, outcome, simulated, created_at
+	q := `SELECT request_id, COALESCE(project_id,''), provider, model, prompt_tokens, completion_tokens, total_tokens, estimated_cost_minor_units, cost_known, currency, outcome, simulated, created_at
 		FROM usage_records`
 	args := []any{}
 	if strings.TrimSpace(projectID) != "" {
@@ -286,10 +308,12 @@ func (s *Store) ListUsageRecords(ctx context.Context, projectID string, limit in
 	for rows.Next() {
 		var r UsageRecordRow
 		var sim int
-		if err := rows.Scan(&r.RequestID, &r.ProjectID, &r.Provider, &r.Model, &r.PromptTokens, &r.CompletionTokens, &r.TotalTokens, &r.CostMinorUnits, &r.Currency, &r.Outcome, &sim, &r.CreatedAt); err != nil {
+		var known int
+		if err := rows.Scan(&r.RequestID, &r.ProjectID, &r.Provider, &r.Model, &r.PromptTokens, &r.CompletionTokens, &r.TotalTokens, &r.CostMinorUnits, &known, &r.Currency, &r.Outcome, &sim, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		r.Simulated = sim == 1
+		r.CostKnown = known == 1
 		out = append(out, r)
 	}
 	return out, rows.Err()

@@ -161,6 +161,7 @@ func runStart(args []string) {
 				CompletionTokens: r.CompletionTokens,
 				TotalTokens:      r.TotalTokens,
 				CostMinorUnits:   r.CostMinorUnits,
+				CostKnown:        r.CostKnown,
 				Currency:         r.Currency,
 				Outcome:          r.Outcome,
 				Simulated:        r.Simulated,
@@ -190,7 +191,7 @@ func runStart(args []string) {
 			if err != nil {
 				return server.UsageSummary{}, err
 			}
-			return server.UsageSummary{Requests: s.Requests, PromptTokens: s.PromptTokens, CompletionTokens: s.CompletionTokens, TotalTokens: s.TotalTokens, CostMinorUnits: s.CostMinorUnits}, nil
+			return server.UsageSummary{Requests: s.Requests, PromptTokens: s.PromptTokens, CompletionTokens: s.CompletionTokens, TotalTokens: s.TotalTokens, CostMinorUnits: s.CostMinorUnits, PricedRequests: s.PricedRequests, UnpricedRequests: s.UnpricedRequests}, nil
 		}
 		listUsageRecords = func(ctx context.Context, projectID string, limit int) ([]server.UsageRecordRow, error) {
 			rows, err := store.ListUsageRecords(ctx, projectID, limit)
@@ -199,7 +200,7 @@ func runStart(args []string) {
 			}
 			out := make([]server.UsageRecordRow, 0, len(rows))
 			for _, r := range rows {
-				out = append(out, server.UsageRecordRow{RequestID: r.RequestID, ProjectID: r.ProjectID, Provider: r.Provider, Model: r.Model, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens, TotalTokens: r.TotalTokens, CostMinorUnits: r.CostMinorUnits, Currency: r.Currency, Outcome: r.Outcome, Simulated: r.Simulated, CreatedAt: r.CreatedAt})
+				out = append(out, server.UsageRecordRow{RequestID: r.RequestID, ProjectID: r.ProjectID, Provider: r.Provider, Model: r.Model, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens, TotalTokens: r.TotalTokens, CostMinorUnits: r.CostMinorUnits, CostKnown: r.CostKnown, Currency: r.Currency, Outcome: r.Outcome, Simulated: r.Simulated, CreatedAt: r.CreatedAt})
 			}
 			return out, nil
 		}
