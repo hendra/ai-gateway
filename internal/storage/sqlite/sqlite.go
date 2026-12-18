@@ -240,3 +240,10 @@ func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 	}
 	return out, rows.Err()
 }
+
+func (s *Store) LookupAPIKey(ctx context.Context, keyHash string) (APIKey, error) {
+	var k APIKey
+	err := s.DB.QueryRowContext(ctx, `SELECT id,project_id,name,prefix,key_hash,created_at,COALESCE(revoked_at,'') FROM api_keys WHERE key_hash=?`, keyHash).
+		Scan(&k.ID, &k.ProjectID, &k.Name, &k.Prefix, &k.KeyHash, &k.CreatedAt, &k.RevokedAt)
+	return k, err
+}

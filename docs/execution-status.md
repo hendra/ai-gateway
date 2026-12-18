@@ -1,0 +1,61 @@
+# Execution Status
+
+Last updated: 2026-12-19 (session)
+Branch: `main`
+HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commits; verify with `git log --oneline -5`
+
+## Verification baseline (last run)
+
+- Environment: `/usr/local/go/bin/go` `go1.27.5 linux/386`; host cgo headers broken for 32-bit, so verification uses `CGO_ENABLED=0`.
+- `CGO_ENABLED=0 /usr/local/go/bin/go fmt ./...` ok
+- `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` clean
+- `CGO_ENABLED=0 /usr/local/go/bin/go test ./...` ok
+- Runtime smoke previously verified: init/start, `/healthz`, chat JSON, SSE stream.
+
+## Completed / verified (current)
+
+- Phase 0 docs: AGENTS.md, architecture, competitive analysis, threat model, roadmap, implementation plan, release checklist, ADR-0001..0005.
+- Phase 1 foundation: Go CLI (`init/start/version/config validate/config export/doctor`), YAML config+env+validation, OpenAI-compatible API (`/v1/chat/completions` JSON+SSE, `/v1/embeddings`, `/v1/models`), `/healthz`, `/readyz`, mock provider, OpenAI-compatible upstream adapter, SQLite init+migrations, Docker dev workflow, README.
+- Phase 2 partial: route resolution (priority/round_robin/weighted), fallback on retryable errors, bounded retry+backoff for chat, retry classification, in-memory per-provider circuit breaker, explainability headers.
+- Simulator partial: mock scenarios (`success/rate_limited/server_error/timeout/interrupted_stream`) + latency.
+- Phase 3 partial: static bearer auth for `/v1/*`, global in-memory RPM rate limit, best-effort usage recording to SQLite, trace persistence + `GET /v1/traces/{id}`, `GET /v1/usage/summary`, basic Prometheus `/metrics`, SQLite virtual API key create/list/revoke CLI.
+
+## Implemented but needs hardening
+
+- OpenAI adapter: basic; needs better timeout/usage/error normalization and contract tests.
+- Routing: no health-aware/latency/cost/capability-aware selection yet; trace persisted but not rich.
+- Auth: static config keys + SQLite-hashed key lookup supported at runtime (revoked keys rejected); full project/key lifecycle API and admin sessions still pending.
+- Usage: non-stream best-effort only; no project/key attribution from auth, no pricing/budgets/reservations.
+- Rate limit: global in-memory RPM only; no per-project/key/provider/token/concurrency limits.
+- Metrics: basic counters only.
+
+## Not implemented (major)
+
+- Full admin auth/sessions, project CRUD API, key lifecycle API, encrypted provider creds, project isolation enforcement.
+- Budget reserve/settle/reconcile, pricing registry, usage export.
+- Anthropic/Gemini/Ollama adapters; capability matrix; contract tests.
+- Rich request inspector data model/API.
+- Embedded React dashboard.
+- Config plan/apply/diff/rollback/atomic activation/version history.
+- Postgres/Redis distributed mode, multi-instance tests.
+- OTel, Grafana, docs site, marketing site, framework examples, benchmarks, CI/release.
+
+## Known blockers / environment limits
+
+- System Go is `linux/386` with broken cgo headers; use `CGO_ENABLED=0` for builds/tests.
+- No Node/npm toolchain observed for frontend work yet.
+- No external provider credentials; live provider tests must remain opt-in.
+- No external deployment/publish authorization.
+
+## Next tasks (in order)
+
+1. [done] Use SQLite-stored API keys for inference auth (hash lookup, revoked check), keep static config keys as fallback; add tests.
+2. Add project attribution to usage/trace records from authenticated key; enforce basic project scoping.
+3. Add usage export endpoint (`/v1/usage/export` CSV/JSON) and usage list filters.
+4. Add pricing registry + decimal-safe cost estimate fields (unknown price handled explicitly).
+5. Add budget config + in-memory reservation/settle basics and concurrency tests.
+6. Add Anthropic/Gemini/Ollama adapters with mock contract tests.
+7. Add config plan/diff/apply/rollback CLI basics.
+8. Scaffold embedded dashboard app and API endpoints.
+9. Add Postgres/Redis modes and integration tests.
+10. Add docs/marketing/CI/release/benchmarks.

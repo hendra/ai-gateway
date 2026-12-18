@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -140,6 +141,7 @@ func runStart(args []string) {
 	var recordTrace func(context.Context, server.TraceRecord) error
 	var getTrace func(context.Context, string) (server.TraceRecord, error)
 	var getUsageSummary func(context.Context) (server.UsageSummary, error)
+	var lookupAPIKey func(context.Context, string) (server.AuthLookupResult, error)
 	if cfg.Storage.Driver == "sqlite" {
 		store, err := sqlite.Open(cfg.Storage.DSN)
 		if err != nil {
@@ -188,6 +190,16 @@ func runStart(args []string) {
 			}
 			return server.UsageSummary{Requests: s.Requests, PromptTokens: s.PromptTokens, CompletionTokens: s.CompletionTokens, TotalTokens: s.TotalTokens, CostMinorUnits: s.CostMinorUnits}, nil
 		}
+		lookupAPIKey = func(ctx context.Context, hash string) (server.AuthLookupResult, error) {
+			k, err := store.LookupAPIKey(ctx, hash)
+			if err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return server.AuthLookupResult{Found: false}, nil
+				}
+				return server.AuthLookupResult{}, err
+			}
+			return server.AuthLookupResult{KeyID: k.ID, ProjectID: k.ProjectID, Revoked: strings.TrimSpace(k.RevokedAt) != "", Found: true}, nil
+		}
 	}
 
 	gw, err := gateway.New(cfg)
@@ -204,6 +216,7 @@ func runStart(args []string) {
 		RecordTrace:     recordTrace,
 		GetTrace:        getTrace,
 		GetUsageSummary: getUsageSummary,
+		LookupAPIKey:    lookupAPIKey,
 		RateLimitRPM:    cfg.Server.RateLimitRPM,
 		AuthEnabled:     cfg.Auth.Enabled,
 		APIKeys:         cfg.Auth.APIKeys,

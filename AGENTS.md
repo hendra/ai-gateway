@@ -56,3 +56,19 @@ For each milestone:
 ## Definition of done
 
 A feature is done only when implemented, acceptance criteria met, relevant tests pass, security/concurrency boundaries verified, docs updated, and known limitations disclosed. A release is ready only when release gates are verified.
+
+## Autonomous Execution Policy
+
+- Continue implementing the approved roadmap until all
+  mandatory requirements are completed and verified.
+- Milestone reports are informational checkpoints,
+  not approval requests.
+- Automatically proceed to the next incomplete task.
+- Make routine engineering decisions independently.
+- Maintain progress in docs/execution-status.md.
+- Resume from the execution tracker after interruptions.
+- When one task is blocked, continue independent tasks.
+- Ask the maintainer only when credentials, permissions,
+  destructive operations, or essential product decisions
+  require their involvement.
+- Never claim completion for partial or untested features.

@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +49,13 @@ type UsageSummary struct {
 	CostMinorUnits   int64 `json:"estimated_cost_minor_units"`
 }
 
+type AuthLookupResult struct {
+	KeyID     string
+	ProjectID string
+	Revoked   bool
+	Found     bool
+}
+
 type Server struct {
 	gateway         *gateway.Service
 	log             *slog.Logger
@@ -55,6 +64,7 @@ type Server struct {
 	recordTrace     func(context.Context, TraceRecord) error
 	getTrace        func(context.Context, string) (TraceRecord, error)
 	getUsageSummary func(context.Context) (UsageSummary, error)
+	lookupAPIKey    func(context.Context, string) (AuthLookupResult, error)
 	rateLimiter     *rateLimiter
 	authEnabled     bool
 	apiKeys         map[string]struct{}
@@ -69,6 +79,7 @@ type Options struct {
 	RecordTrace     func(context.Context, TraceRecord) error
 	GetTrace        func(context.Context, string) (TraceRecord, error)
 	GetUsageSummary func(context.Context) (UsageSummary, error)
+	LookupAPIKey    func(context.Context, string) (AuthLookupResult, error)
 	RateLimitRPM    int
 	AuthEnabled     bool
 	APIKeys         []string
@@ -82,7 +93,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, lookupAPIKey: opts.LookupAPIKey, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
@@ -308,6 +319,8 @@ func writeAPIError(w http.ResponseWriter, status int, typ, message string) {
 type contextKey string
 
 const requestIDKey contextKey = "request_id"
+const authProjectIDKey contextKey = "auth_project_id"
+const authKeyIDKey contextKey = "auth_key_id"
 
 func withRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -402,8 +415,10 @@ func (s *Server) recordUsageBestEffort(ctx context.Context, requestID string, me
 	if len(meta.Attempts) > 0 {
 		providerName = meta.Attempts[len(meta.Attempts)-1].Provider
 	}
+	projectID, _ := ctx.Value(authProjectIDKey).(string)
 	rec := UsageRecord{
 		RequestID: requestID,
+		ProjectID: projectID,
 		Provider:  providerName,
 		Model:     model,
 		Outcome:   outcome,
@@ -455,11 +470,26 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			writeAPIError(w, http.StatusUnauthorized, "authentication_error", "missing bearer token")
 			return
 		}
-		if _, ok := s.apiKeys[token]; !ok {
-			writeAPIError(w, http.StatusUnauthorized, "authentication_error", "invalid api key")
+		if _, ok := s.apiKeys[token]; ok {
+			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r)
+		if s.lookupAPIKey != nil {
+			sum := sha256.Sum256([]byte(token))
+			hash := hex.EncodeToString(sum[:])
+			res, err := s.lookupAPIKey(r.Context(), hash)
+			if err == nil && res.Found {
+				if res.Revoked {
+					writeAPIError(w, http.StatusUnauthorized, "authentication_error", "api key revoked")
+					return
+				}
+				ctx := context.WithValue(r.Context(), authProjectIDKey, res.ProjectID)
+				ctx = context.WithValue(ctx, authKeyIDKey, res.KeyID)
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+		}
+		writeAPIError(w, http.StatusUnauthorized, "authentication_error", "invalid api key")
 	})
 }
 

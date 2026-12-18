@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -458,5 +460,48 @@ func TestMetrics(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "ai_gateway_requests_total") {
 		t.Fatalf("missing metric: %s", w.Body.String())
+	}
+}
+
+func TestAuthWithLookup(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		LookupAPIKey: func(_ context.Context, hash string) (AuthLookupResult, error) {
+			// hash for "db-key"
+			sum := sha256.Sum256([]byte("db-key"))
+			if hash == hex.EncodeToString(sum[:]) {
+				return AuthLookupResult{Found: true, KeyID: "k1", ProjectID: "p1", Revoked: false}, nil
+			}
+			sum2 := sha256.Sum256([]byte("revoked-key"))
+			if hash == hex.EncodeToString(sum2[:]) {
+				return AuthLookupResult{Found: true, KeyID: "k2", ProjectID: "p1", Revoked: true}, nil
+			}
+			return AuthLookupResult{Found: false}, nil
+		},
+	})
+
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer db-key")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Authorization", "Bearer revoked-key")
+	w2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w2, req2)
+	if w2.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s", w2.Code, w2.Body.String())
 	}
 }
