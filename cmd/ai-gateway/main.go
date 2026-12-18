@@ -163,6 +163,8 @@ func runStart(args []string) {
 		WriteTimeout: cfg.Server.WriteTimeout,
 		RecordUsage:  recordUsage,
 		RateLimitRPM: cfg.Server.RateLimitRPM,
+		AuthEnabled:  cfg.Auth.Enabled,
+		APIKeys:      cfg.Auth.APIKeys,
 	})
 
 	errCh := make(chan error, 1)

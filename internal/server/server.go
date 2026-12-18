@@ -35,6 +35,8 @@ type Server struct {
 	http        *http.Server
 	recordUsage func(context.Context, UsageRecord) error
 	rateLimiter *rateLimiter
+	authEnabled bool
+	apiKeys     map[string]struct{}
 }
 
 type Options struct {
@@ -43,10 +45,19 @@ type Options struct {
 	WriteTimeout time.Duration
 	RecordUsage  func(context.Context, UsageRecord) error
 	RateLimitRPM int
+	AuthEnabled  bool
+	APIKeys      []string
 }
 
 func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, rateLimiter: newRateLimiter(opts.RateLimitRPM)}
+	keyMap := map[string]struct{}{}
+	for _, k := range opts.APIKeys {
+		k = strings.TrimSpace(k)
+		if k != "" {
+			keyMap[k] = struct{}{}
+		}
+	}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
@@ -54,7 +65,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 
-	handler := withRequestID(withLogging(log, s.withRateLimit(mux)))
+	handler := withRequestID(withLogging(log, s.withAuth(s.withRateLimit(mux))))
 	s.http = &http.Server{
 		Addr:              opts.Addr,
 		Handler:           handler,
@@ -385,4 +396,32 @@ func (s *Server) setRouteHeaders(w http.ResponseWriter, meta gateway.ResultMeta)
 	if len(meta.Attempts) > 0 {
 		w.Header().Set("X-AI-Gateway-Attempts", fmt.Sprintf("%d", len(meta.Attempts)))
 	}
+}
+
+func (s *Server) withAuth(next http.Handler) http.Handler {
+	if !s.authEnabled {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/v1/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		auth := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		if !strings.HasPrefix(auth, prefix) {
+			writeAPIError(w, http.StatusUnauthorized, "authentication_error", "missing bearer token")
+			return
+		}
+		token := strings.TrimSpace(strings.TrimPrefix(auth, prefix))
+		if token == "" {
+			writeAPIError(w, http.StatusUnauthorized, "authentication_error", "missing bearer token")
+			return
+		}
+		if _, ok := s.apiKeys[token]; !ok {
+			writeAPIError(w, http.StatusUnauthorized, "authentication_error", "invalid api key")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }

@@ -13,9 +13,15 @@ import (
 type Config struct {
 	Server    ServerConfig              `yaml:"server"`
 	Storage   StorageConfig             `yaml:"storage"`
+	Auth      AuthConfig                `yaml:"auth"`
 	Providers map[string]ProviderConfig `yaml:"providers"`
 	Routes    map[string]RouteConfig    `yaml:"routes"`
 	Logging   LoggingConfig             `yaml:"logging"`
+}
+
+type AuthConfig struct {
+	Enabled bool     `yaml:"enabled"`
+	APIKeys []string `yaml:"api_keys"`
 }
 
 type ServerConfig struct {
@@ -179,6 +185,9 @@ func (c Config) Validate() error {
 		default:
 			errs = append(errs, fmt.Sprintf("route %q has unsupported strategy %q", name, r.Strategy))
 		}
+	}
+	if c.Auth.Enabled && len(c.Auth.APIKeys) == 0 {
+		errs = append(errs, "auth.enabled is true but no auth.api_keys configured")
 	}
 	if len(errs) > 0 {
 		return errors.New("config validation failed: " + strings.Join(errs, "; "))
