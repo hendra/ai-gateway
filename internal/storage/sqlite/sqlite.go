@@ -191,3 +191,52 @@ func (s *Store) UsageSummary(ctx context.Context) (UsageSummary, error) {
 		FROM usage_records`).Scan(&out.Requests, &out.PromptTokens, &out.CompletionTokens, &out.TotalTokens, &out.CostMinorUnits)
 	return out, err
 }
+
+type APIKey struct {
+	ID        string
+	ProjectID string
+	Name      string
+	Prefix    string
+	KeyHash   string
+	CreatedAt string
+	RevokedAt string
+}
+
+func (s *Store) CreateProject(ctx context.Context, id, name string) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO projects(id,name) VALUES(?,?)`, id, name)
+	return err
+}
+
+func (s *Store) CreateAPIKey(ctx context.Context, k APIKey) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO api_keys(id,project_id,name,prefix,key_hash) VALUES(?,?,?,?,?)`, k.ID, k.ProjectID, k.Name, k.Prefix, k.KeyHash)
+	return err
+}
+
+func (s *Store) RevokeAPIKey(ctx context.Context, id string) error {
+	res, err := s.DB.ExecContext(ctx, `UPDATE api_keys SET revoked_at=datetime('now') WHERE id=? AND revoked_at IS NULL`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("api key not found or already revoked")
+	}
+	return nil
+}
+
+func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,project_id,name,prefix,key_hash,created_at,COALESCE(revoked_at,'') FROM api_keys ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []APIKey
+	for rows.Next() {
+		var k APIKey
+		if err := rows.Scan(&k.ID, &k.ProjectID, &k.Name, &k.Prefix, &k.KeyHash, &k.CreatedAt, &k.RevokedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}

@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -34,6 +38,8 @@ func main() {
 		runStart(os.Args[2:])
 	case "config":
 		runConfig(os.Args[2:])
+	case "keys":
+		runKeys(os.Args[2:])
 	case "doctor":
 		runDoctor(os.Args[2:])
 	case "version":
@@ -58,6 +64,9 @@ Commands:
   start           Start the gateway server
   config validate Validate a config file
   config export   Export config with secrets redacted
+  keys create     Create a virtual API key (stored in SQLite)
+  keys list       List virtual API keys
+  keys revoke     Revoke a virtual API key
   doctor          Run basic environment/config checks
   version         Print version
   help            Show this help
@@ -312,4 +321,111 @@ func runDoctor(args []string) {
 	fmt.Printf("storage: %s (%s)\n", cfg.Storage.Driver, cfg.Storage.DSN)
 	fmt.Printf("providers: %d\n", len(cfg.Providers))
 	fmt.Printf("routes: %d\n", len(cfg.Routes))
+}
+
+func runKeys(args []string) {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "usage: ai-gateway keys <create|list|revoke> --config <path>")
+		os.Exit(2)
+	}
+	switch args[0] {
+	case "create":
+		fs := flag.NewFlagSet("keys create", flag.ExitOnError)
+		cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
+		project := fs.String("project", "default", "Project ID")
+		name := fs.String("name", "default-key", "Key name")
+		_ = fs.Parse(args[1:])
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "config error: %v\n", err)
+			os.Exit(1)
+		}
+		store, err := sqlite.Open(cfg.Storage.DSN)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+			os.Exit(1)
+		}
+		defer func() { _ = store.Close() }()
+		if err := store.CreateProject(context.Background(), *project, *project); err != nil {
+			fmt.Fprintf(os.Stderr, "create project: %v\n", err)
+			os.Exit(1)
+		}
+		raw := make([]byte, 24)
+		if _, err := rand.Read(raw); err != nil {
+			fmt.Fprintf(os.Stderr, "generate key: %v\n", err)
+			os.Exit(1)
+		}
+		secret := "aigw_" + hex.EncodeToString(raw)
+		sum := sha256.Sum256([]byte(secret))
+		hash := hex.EncodeToString(sum[:])
+		id := "key_" + hex.EncodeToString(raw[:8])
+		prefix := secret[:12]
+		if err := store.CreateAPIKey(context.Background(), sqlite.APIKey{ID: id, ProjectID: *project, Name: *name, Prefix: prefix, KeyHash: hash}); err != nil {
+			fmt.Fprintf(os.Stderr, "create key: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("API key created (show once):")
+		fmt.Println("id:", id)
+		fmt.Println("project:", *project)
+		fmt.Println("key:", secret)
+	case "list":
+		fs := flag.NewFlagSet("keys list", flag.ExitOnError)
+		cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
+		_ = fs.Parse(args[1:])
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "config error: %v\n", err)
+			os.Exit(1)
+		}
+		store, err := sqlite.Open(cfg.Storage.DSN)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+			os.Exit(1)
+		}
+		defer func() { _ = store.Close() }()
+		keys, err := store.ListAPIKeys(context.Background())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "list keys: %v\n", err)
+			os.Exit(1)
+		}
+		if len(keys) == 0 {
+			fmt.Println("no keys")
+			return
+		}
+		for _, k := range keys {
+			status := "active"
+			if strings.TrimSpace(k.RevokedAt) != "" {
+				status = "revoked"
+			}
+			fmt.Printf("%s\t%s\t%s\t%s\t%s\n", k.ID, k.ProjectID, k.Name, k.Prefix, status)
+		}
+	case "revoke":
+		fs := flag.NewFlagSet("keys revoke", flag.ExitOnError)
+		cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
+		id := fs.String("id", "", "Key ID")
+		_ = fs.Parse(args[1:])
+		if strings.TrimSpace(*id) == "" {
+			fmt.Fprintln(os.Stderr, "--id is required")
+			os.Exit(2)
+		}
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "config error: %v\n", err)
+			os.Exit(1)
+		}
+		store, err := sqlite.Open(cfg.Storage.DSN)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+			os.Exit(1)
+		}
+		defer func() { _ = store.Close() }()
+		if err := store.RevokeAPIKey(context.Background(), *id); err != nil {
+			fmt.Fprintf(os.Stderr, "revoke key: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("revoked:", *id)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown keys command: %s\n", args[0])
+		os.Exit(2)
+	}
 }
