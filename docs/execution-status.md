@@ -59,3 +59,10 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 8. Scaffold embedded dashboard app and API endpoints.
 9. Add Postgres/Redis modes and integration tests.
 10. Add docs/marketing/CI/release/benchmarks.
+
+## Resume note
+
+- Last completed: project attribution for traces + basic trace project scoping (commit 11e8f07).
+- Working tree was clean after push.
+- Next exact task: implement task 3 (usage export endpoint with project filter) in `internal/server` + `internal/storage/sqlite` + tests.
+- Use `CGO_ENABLED=0` with `/usr/local/go/bin/go` for build/test on this host.
