@@ -132,3 +132,21 @@ pricing:
 		t.Fatalf("unexpected pricing: %+v", p)
 	}
 }
+
+func TestValidateBudgetRequiresLimitsWhenEnabled(t *testing.T) {
+	cfg := Default()
+	cfg.Budgets.Enabled = true
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error")
+	}
+}
+
+func TestValidateBudgetAcceptsProjectLimit(t *testing.T) {
+	cfg := Default()
+	cfg.Budgets.Enabled = true
+	cfg.Budgets.ProjectLimitsMinorUnits = map[string]int64{"p1": 1000}
+	cfg.Budgets.ReservePerRequestMinorUnit = 10
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

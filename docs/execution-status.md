@@ -53,8 +53,8 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 2. [done] Add project attribution to usage/trace records from authenticated key; enforce basic trace project scoping.
 3. [done] Add usage export endpoint (`/v1/usage/export` CSV/JSON) and usage list filters (project_id, limit).
 4. [done] Pricing registry wired into config (`pricing`), gateway cost estimation, and usage recording. Cost is decimal-safe minor units; unknown price recorded as `cost_known=false` with zero amount (never treated as known zero). Usage summary/export include cost-known fields.
-5. [in progress] Add budget config + in-memory reservation/settle basics and concurrency tests.
-6. Add Anthropic/Gemini/Ollama adapters with mock contract tests.
+5. [done] Budget config + in-memory reservation/settle basics added (`internal/budget`, server enforcement, config validation). Unknown-cost settles conservatively at reserved amount. Concurrency test included.
+6. [in progress] Add Anthropic/Gemini/Ollama adapters with mock contract tests.
 7. Add config plan/diff/apply/rollback CLI basics.
 8. Scaffold embedded dashboard app and API endpoints.
 9. Add Postgres/Redis modes and integration tests.
@@ -62,7 +62,8 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 
 ## Resume note
 
-- Last completed: pricing registry integration (task 4) with tests.
-- Next exact task: budget config + in-memory reservation/settle basics and concurrency tests (task 5).
+- Last completed: budget config + in-memory reservation/settle basics (task 5) with tests.
+- Next exact task: Anthropic/Gemini/Ollama adapters with mock contract tests (task 6).
+- Budget limitation: reserve is fixed per request (`reserve_per_request_minor_units`); unknown actual cost settles at reserved amount (conservative). Streaming settles conservatively.
 - Keep migrations in sync: `internal/storage/sqlite/migrations/` (embedded) and `migrations/sqlite/` (project copy).
 - Use `CGO_ENABLED=0` with `/usr/local/go/bin/go` for build/test on this host.

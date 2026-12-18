@@ -17,6 +17,7 @@ type Config struct {
 	Providers map[string]ProviderConfig `yaml:"providers"`
 	Routes    map[string]RouteConfig    `yaml:"routes"`
 	Pricing   []PricingConfig           `yaml:"pricing"`
+	Budgets   BudgetsConfig             `yaml:"budgets"`
 	Logging   LoggingConfig             `yaml:"logging"`
 }
 
@@ -26,6 +27,14 @@ type PricingConfig struct {
 	InputPer1KMinor  int64  `yaml:"input_per_1k_minor"`
 	OutputPer1KMinor int64  `yaml:"output_per_1k_minor"`
 	Currency         string `yaml:"currency"`
+}
+
+type BudgetsConfig struct {
+	Enabled                    bool             `yaml:"enabled"`
+	Currency                   string           `yaml:"currency"`
+	GlobalLimitMinorUnits      int64            `yaml:"global_limit_minor_units"`
+	ReservePerRequestMinorUnit int64            `yaml:"reserve_per_request_minor_units"`
+	ProjectLimitsMinorUnits    map[string]int64 `yaml:"project_limits"`
 }
 
 type AuthConfig struct {
@@ -142,6 +151,17 @@ func applyDefaults(cfg *Config) {
 			cfg.Pricing[i].Currency = "USD"
 		}
 	}
+	cfg.Budgets.Currency = strings.ToUpper(strings.TrimSpace(cfg.Budgets.Currency))
+	if cfg.Budgets.Currency == "" {
+		cfg.Budgets.Currency = "USD"
+	}
+	for k, v := range cfg.Budgets.ProjectLimitsMinorUnits {
+		nk := strings.TrimSpace(k)
+		if nk != k {
+			delete(cfg.Budgets.ProjectLimitsMinorUnits, k)
+			cfg.Budgets.ProjectLimitsMinorUnits[nk] = v
+		}
+	}
 }
 
 func (c Config) Validate() error {
@@ -233,6 +253,29 @@ func (c Config) Validate() error {
 			}
 			seenPrices[k] = struct{}{}
 		}
+	}
+	if c.Budgets.GlobalLimitMinorUnits < 0 {
+		errs = append(errs, "budgets.global_limit_minor_units must be non-negative")
+	}
+	if c.Budgets.ReservePerRequestMinorUnit < 0 {
+		errs = append(errs, "budgets.reserve_per_request_minor_units must be non-negative")
+	}
+	if strings.TrimSpace(c.Budgets.Currency) == "" {
+		currency := "USD"
+		_ = currency
+	} else if len(strings.TrimSpace(c.Budgets.Currency)) != 3 {
+		errs = append(errs, "budgets.currency must be a 3-letter code")
+	}
+	for pid, lim := range c.Budgets.ProjectLimitsMinorUnits {
+		if strings.TrimSpace(pid) == "" {
+			errs = append(errs, "budgets.project_limits has empty project id")
+		}
+		if lim < 0 {
+			errs = append(errs, fmt.Sprintf("budgets.project_limits[%s] must be non-negative", pid))
+		}
+	}
+	if c.Budgets.Enabled && c.Budgets.GlobalLimitMinorUnits == 0 && len(c.Budgets.ProjectLimitsMinorUnits) == 0 {
+		errs = append(errs, "budgets.enabled is true but no budget limits are configured")
 	}
 	if len(errs) > 0 {
 		return errors.New("config validation failed: " + strings.Join(errs, "; "))

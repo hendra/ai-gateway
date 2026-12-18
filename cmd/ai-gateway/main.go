@@ -235,6 +235,10 @@ func runStart(args []string) {
 		RateLimitRPM:     cfg.Server.RateLimitRPM,
 		AuthEnabled:      cfg.Auth.Enabled,
 		APIKeys:          cfg.Auth.APIKeys,
+		BudgetEnabled:    cfg.Budgets.Enabled,
+		BudgetReserveMinorUnits: cfg.Budgets.ReservePerRequestMinorUnit,
+		BudgetGlobalLimitMinorUnits: cfg.Budgets.GlobalLimitMinorUnits,
+		BudgetProjectLimitsMinorUnits: cfg.Budgets.ProjectLimitsMinorUnits,
 	})
 
 	errCh := make(chan error, 1)

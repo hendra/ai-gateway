@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ai-gateway/ai-gateway/internal/budget"
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
 	"github.com/ai-gateway/ai-gateway/internal/providers"
 )
@@ -89,6 +90,8 @@ type Server struct {
 	rateLimiter      *rateLimiter
 	authEnabled      bool
 	apiKeys          map[string]struct{}
+	budgets          *budget.Tracker
+	budgetReserve    int64
 	metrics          metrics
 }
 
@@ -105,6 +108,10 @@ type Options struct {
 	RateLimitRPM     int
 	AuthEnabled      bool
 	APIKeys          []string
+	BudgetEnabled    bool
+	BudgetReserveMinorUnits int64
+	BudgetGlobalLimitMinorUnits int64
+	BudgetProjectLimitsMinorUnits map[string]int64
 }
 
 func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
@@ -116,6 +123,23 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 		}
 	}
 	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap}
+	if opts.BudgetEnabled {
+		bt := budget.New()
+		// Global scope always exists when budgets are enabled; limit 0 means unlimited.
+		bt.SetLimit("global", opts.BudgetGlobalLimitMinorUnits)
+		for pid, lim := range opts.BudgetProjectLimitsMinorUnits {
+			pid = strings.TrimSpace(pid)
+			if pid == "" {
+				continue
+			}
+			bt.SetLimit("project:"+pid, lim)
+		}
+		s.budgets = bt
+		s.budgetReserve = opts.BudgetReserveMinorUnits
+		if s.budgetReserve < 0 {
+			s.budgetReserve = 0
+		}
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
@@ -228,27 +252,42 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	hold, err := s.reserveBudget(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusPaymentRequired, "budget_exceeded", err.Error())
+		return
+	}
 	resp, meta, err := s.gateway.ChatCompletion(r.Context(), chatReq)
 	if err != nil {
+		s.releaseBudget(hold)
 		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")
 		s.writeGatewayError(w, err)
 		return
 	}
 	s.setRouteHeaders(w, meta)
 	rid := requestIDFromContext(r.Context())
-	s.recordUsageBestEffort(r.Context(), rid, meta, resp.Usage, "success", resp.Model)
+	rec := s.recordUsageBestEffort(r.Context(), rid, meta, resp.Usage, "success", resp.Model)
+	s.settleBudget(hold, rec)
 	s.recordTraceBestEffort(r.Context(), rid, req.Model, meta, "success", resp.Model)
 	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, req providers.ChatRequest) {
+	hold, err := s.reserveBudget(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusPaymentRequired, "budget_exceeded", err.Error())
+		return
+	}
 	ch, meta, err := s.gateway.ChatCompletionStream(r.Context(), req)
 	if err != nil {
+		s.releaseBudget(hold)
 		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")
 		s.writeGatewayError(w, err)
 		return
 	}
 	s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "success", req.Model)
+	// Streaming usage is not yet accounted; settle conservatively at reserved amount.
+	s.settleBudget(hold, UsageRecord{CostKnown: false})
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -416,15 +455,22 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "input is required")
 		return
 	}
+	hold, err := s.reserveBudget(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusPaymentRequired, "budget_exceeded", err.Error())
+		return
+	}
 	resp, meta, err := s.gateway.Embeddings(r.Context(), req)
 	if err != nil {
+		s.releaseBudget(hold)
 		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")
 		s.writeGatewayError(w, err)
 		return
 	}
 	s.setRouteHeaders(w, meta)
 	rid := requestIDFromContext(r.Context())
-	s.recordUsageBestEffort(r.Context(), rid, meta, &resp.Usage, "success", resp.Model)
+	rec := s.recordUsageBestEffort(r.Context(), rid, meta, &resp.Usage, "success", resp.Model)
+	s.settleBudget(hold, rec)
 	s.recordTraceBestEffort(r.Context(), rid, req.Model, meta, "success", resp.Model)
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -434,10 +480,76 @@ func requestIDFromContext(ctx context.Context) string {
 	return v
 }
 
-func (s *Server) recordUsageBestEffort(ctx context.Context, requestID string, meta gateway.ResultMeta, usage *providers.Usage, outcome, model string) {
-	if s.recordUsage == nil {
+type budgetHold struct {
+	global       *budget.Reservation
+	project      *budget.Reservation
+	projectScope string
+}
+
+func (s *Server) reserveBudget(ctx context.Context) (*budgetHold, error) {
+	if s.budgets == nil {
+		return nil, nil
+	}
+	amount := s.budgetReserve
+	if amount <= 0 {
+		amount = 1
+	}
+	hold := &budgetHold{}
+	g, err := s.budgets.Reserve("global", amount)
+	if err != nil {
+		return nil, err
+	}
+	hold.global = g
+	projectID, _ := ctx.Value(authProjectIDKey).(string)
+	if strings.TrimSpace(projectID) != "" {
+		scope := "project:" + projectID
+		// auto-create limit-less scope? no: only reserve if scope configured
+		if _, ok := s.budgets.State(scope); ok {
+			p, err := s.budgets.Reserve(scope, amount)
+			if err != nil {
+				_ = s.budgets.Release(g)
+				return nil, err
+			}
+			hold.project = p
+			hold.projectScope = scope
+		}
+	}
+	return hold, nil
+}
+
+func (s *Server) settleBudget(hold *budgetHold, rec UsageRecord) {
+	if s.budgets == nil || hold == nil {
 		return
 	}
+	actual := rec.CostMinorUnits
+	if !rec.CostKnown {
+		// Unknown cost must not be treated as zero; settle conservatively at reserved amount.
+		actual = s.budgetReserve
+		if actual <= 0 {
+			actual = 1
+		}
+	}
+	if hold.project != nil {
+		_ = s.budgets.Settle(hold.project, actual)
+	}
+	if hold.global != nil {
+		_ = s.budgets.Settle(hold.global, actual)
+	}
+}
+
+func (s *Server) releaseBudget(hold *budgetHold) {
+	if s.budgets == nil || hold == nil {
+		return
+	}
+	if hold.project != nil {
+		_ = s.budgets.Release(hold.project)
+	}
+	if hold.global != nil {
+		_ = s.budgets.Release(hold.global)
+	}
+}
+
+func (s *Server) recordUsageBestEffort(ctx context.Context, requestID string, meta gateway.ResultMeta, usage *providers.Usage, outcome, model string) UsageRecord {
 	providerName := ""
 	if len(meta.Attempts) > 0 {
 		providerName = meta.Attempts[len(meta.Attempts)-1].Provider
@@ -466,8 +578,11 @@ func (s *Server) recordUsageBestEffort(ctx context.Context, requestID string, me
 		rec.CostKnown = false
 		rec.Currency = "USD"
 	}
-	// best effort, do not block response
-	_ = s.recordUsage(ctx, rec)
+	if s.recordUsage != nil {
+		// best effort, do not block response
+		_ = s.recordUsage(ctx, rec)
+	}
+	return rec
 }
 
 func (s *Server) setRouteHeaders(w http.ResponseWriter, meta gateway.ResultMeta) {

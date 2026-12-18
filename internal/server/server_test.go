@@ -601,3 +601,30 @@ func TestUsageRecordingUnknownPriceIsExplicit(t *testing.T) {
 		t.Fatalf("unknown cost must not be recorded as nonzero: %+v", got)
 	}
 }
+
+func TestBudgetEnforcementBlocksWhenExceeded(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		BudgetEnabled: true,
+		BudgetGlobalLimitMinorUnits: 3,
+		BudgetReserveMinorUnits: 2,
+	})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		if i == 0 && w.Code != http.StatusOK {
+			t.Fatalf("first request status=%d body=%s", w.Code, w.Body.String())
+		}
+		if i == 1 && w.Code != http.StatusPaymentRequired {
+			t.Fatalf("second request expected 402, got status=%d body=%s", w.Code, w.Body.String())
+		}
+	}
+}
