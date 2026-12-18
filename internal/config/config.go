@@ -3,6 +3,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -200,6 +202,11 @@ func (c Config) Validate() error {
 		if p.Type == "compatible" && strings.TrimSpace(p.BaseURL) == "" {
 			errs = append(errs, fmt.Sprintf("provider %q requires base_url", name))
 		}
+		if strings.TrimSpace(p.BaseURL) != "" {
+			if err := validateProviderBaseURL(p.Type, p.BaseURL); err != nil {
+				errs = append(errs, fmt.Sprintf("provider %q base_url: %v", name, err))
+			}
+		}
 	}
 	if len(c.Routes) == 0 {
 		errs = append(errs, "at least one route is required")
@@ -285,4 +292,82 @@ func (c Config) Validate() error {
 
 func (c Config) ListenAddr() string {
 	return fmt.Sprintf("%s:%d", c.Server.Host, c.Server.Port)
+}
+
+func validateProviderBaseURL(providerType, raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("scheme must be http or https")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("host is required")
+	}
+	lowerHost := strings.ToLower(host)
+	if lowerHost == "metadata.google.internal" || strings.HasSuffix(lowerHost, ".internal") && providerType != "ollama" {
+		// block common metadata/internal names for non-local providers
+		return fmt.Errorf("host is not allowed")
+	}
+	ip := net.ParseIP(host)
+	if ip != nil {
+		if isBlockedIP(ip) {
+			// allow loopback only for ollama/compatible local development
+			if isLoopback(ip) && (providerType == "ollama" || providerType == "compatible" || providerType == "openai") {
+				// loopback is allowed for local dev providers
+			} else {
+				return fmt.Errorf("IP address is not allowed")
+			}
+		}
+	}
+	if scheme == "http" {
+		if isLoopbackHost(host) && (providerType == "ollama" || providerType == "compatible" || providerType == "mock" || providerType == "openai") {
+			return nil
+		}
+		// allow plain http only for explicit local loopback
+		return fmt.Errorf("http is allowed only for localhost/loopback endpoints")
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "localhost" || h == "::1" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isLoopback(ip net.IP) bool {
+	return ip != nil && ip.IsLoopback()
+}
+
+func isBlockedIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalMulticast() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	// RFC1918 / private / metadata ranges
+	privateCIDRs := []string{
+		"10.0.0.0/8",
+		"172.16.0.0/12",
+		"192.168.0.0/16",
+		"169.254.0.0/16",
+		"100.64.0.0/10",
+		"fc00::/7",
+		"fe80::/10",
+	}
+	for _, cidr := range privateCIDRs {
+		_, n, err := net.ParseCIDR(cidr)
+		if err == nil && n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }

@@ -150,3 +150,21 @@ func TestValidateBudgetAcceptsProjectLimit(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestValidateRejectsMetadataBaseURL(t *testing.T) {
+	cfg := Default()
+	cfg.Providers["bad"] = ProviderConfig{Type: "compatible", BaseURL: "http://169.254.169.254/latest/meta-data/"}
+	cfg.Routes["r"] = RouteConfig{Strategy: "priority", Targets: []RouteTarget{{Provider: "bad", Model: "m"}}}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error")
+	}
+}
+
+func TestValidateAllowsOllamaLoopback(t *testing.T) {
+	cfg := Default()
+	cfg.Providers["ollama"] = ProviderConfig{Type: "ollama", BaseURL: "http://127.0.0.1:11434/v1", Model: "llama3"}
+	cfg.Routes["r"] = RouteConfig{Strategy: "priority", Targets: []RouteTarget{{Provider: "ollama", Model: "llama3"}}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

@@ -222,6 +222,7 @@ type APIKey struct {
 	KeyHash   string
 	CreatedAt string
 	RevokedAt string
+	ExpiresAt string
 }
 
 func (s *Store) CreateProject(ctx context.Context, id, name string) error {
@@ -230,7 +231,7 @@ func (s *Store) CreateProject(ctx context.Context, id, name string) error {
 }
 
 func (s *Store) CreateAPIKey(ctx context.Context, k APIKey) error {
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO api_keys(id,project_id,name,prefix,key_hash) VALUES(?,?,?,?,?)`, k.ID, k.ProjectID, k.Name, k.Prefix, k.KeyHash)
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO api_keys(id,project_id,name,prefix,key_hash,expires_at) VALUES(?,?,?,?,?,?)`, k.ID, k.ProjectID, k.Name, k.Prefix, k.KeyHash, nullIfEmpty(k.ExpiresAt))
 	return err
 }
 
@@ -247,7 +248,7 @@ func (s *Store) RevokeAPIKey(ctx context.Context, id string) error {
 }
 
 func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,project_id,name,prefix,key_hash,created_at,COALESCE(revoked_at,'') FROM api_keys ORDER BY created_at DESC`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,project_id,name,prefix,key_hash,created_at,COALESCE(revoked_at,''),COALESCE(expires_at,'') FROM api_keys ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +256,7 @@ func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 	var out []APIKey
 	for rows.Next() {
 		var k APIKey
-		if err := rows.Scan(&k.ID, &k.ProjectID, &k.Name, &k.Prefix, &k.KeyHash, &k.CreatedAt, &k.RevokedAt); err != nil {
+		if err := rows.Scan(&k.ID, &k.ProjectID, &k.Name, &k.Prefix, &k.KeyHash, &k.CreatedAt, &k.RevokedAt, &k.ExpiresAt); err != nil {
 			return nil, err
 		}
 		out = append(out, k)
@@ -265,9 +266,16 @@ func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 
 func (s *Store) LookupAPIKey(ctx context.Context, keyHash string) (APIKey, error) {
 	var k APIKey
-	err := s.DB.QueryRowContext(ctx, `SELECT id,project_id,name,prefix,key_hash,created_at,COALESCE(revoked_at,'') FROM api_keys WHERE key_hash=?`, keyHash).
-		Scan(&k.ID, &k.ProjectID, &k.Name, &k.Prefix, &k.KeyHash, &k.CreatedAt, &k.RevokedAt)
+	err := s.DB.QueryRowContext(ctx, `SELECT id,project_id,name,prefix,key_hash,created_at,COALESCE(revoked_at,''),COALESCE(expires_at,'') FROM api_keys WHERE key_hash=?`, keyHash).
+		Scan(&k.ID, &k.ProjectID, &k.Name, &k.Prefix, &k.KeyHash, &k.CreatedAt, &k.RevokedAt, &k.ExpiresAt)
 	return k, err
+}
+
+func nullIfEmpty(v string) any {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	return v
 }
 
 type UsageRecordRow struct {

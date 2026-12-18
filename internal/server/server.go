@@ -77,6 +77,7 @@ type AuthLookupResult struct {
 	ProjectID string
 	Revoked   bool
 	Found     bool
+	ExpiresAt string
 }
 
 type Server struct {
@@ -644,6 +645,12 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 					writeAPIError(w, http.StatusUnauthorized, "authentication_error", "api key revoked")
 					return
 				}
+				if strings.TrimSpace(res.ExpiresAt) != "" {
+					if exp, parseErr := parseSQLiteTime(res.ExpiresAt); parseErr == nil && !time.Now().UTC().Before(exp) {
+						writeAPIError(w, http.StatusUnauthorized, "authentication_error", "api key expired")
+						return
+					}
+				}
 				ctx := context.WithValue(r.Context(), authProjectIDKey, res.ProjectID)
 				ctx = context.WithValue(ctx, authKeyIDKey, res.KeyID)
 				next.ServeHTTP(w, r.WithContext(ctx))
@@ -652,6 +659,19 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 		}
 		writeAPIError(w, http.StatusUnauthorized, "authentication_error", "invalid api key")
 	})
+}
+
+func parseSQLiteTime(v string) (time.Time, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return time.Time{}, fmt.Errorf("empty time")
+	}
+	// SQLite datetime('now') format.
+	if t, err := time.ParseInLocation("2006-01-02 15:04:05", v, time.UTC); err == nil {
+		return t, nil
+	}
+	// RFC3339 fallback.
+	return time.Parse(time.RFC3339, v)
 }
 
 func (s *Server) recordTraceBestEffort(ctx context.Context, requestID string, requestedModel string, meta gateway.ResultMeta, outcome string, finalModel string) {

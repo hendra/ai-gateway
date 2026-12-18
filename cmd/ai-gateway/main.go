@@ -213,7 +213,7 @@ func runStart(args []string) {
 				}
 				return server.AuthLookupResult{}, err
 			}
-			return server.AuthLookupResult{KeyID: k.ID, ProjectID: k.ProjectID, Revoked: strings.TrimSpace(k.RevokedAt) != "", Found: true}, nil
+			return server.AuthLookupResult{KeyID: k.ID, ProjectID: k.ProjectID, Revoked: strings.TrimSpace(k.RevokedAt) != "", ExpiresAt: k.ExpiresAt, Found: true}, nil
 		}
 	}
 
@@ -417,6 +417,7 @@ func runKeys(args []string) {
 		cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
 		project := fs.String("project", "default", "Project ID")
 		name := fs.String("name", "default-key", "Key name")
+		ttlHours := fs.Int("ttl-hours", 0, "Optional key TTL in hours (0 = no expiry)")
 		_ = fs.Parse(args[1:])
 		cfg, err := config.Load(*cfgPath)
 		if err != nil {
@@ -443,13 +444,20 @@ func runKeys(args []string) {
 		hash := hex.EncodeToString(sum[:])
 		id := "key_" + hex.EncodeToString(raw[:8])
 		prefix := secret[:12]
-		if err := store.CreateAPIKey(context.Background(), sqlite.APIKey{ID: id, ProjectID: *project, Name: *name, Prefix: prefix, KeyHash: hash}); err != nil {
+		expiresAt := ""
+		if *ttlHours > 0 {
+			expiresAt = time.Now().UTC().Add(time.Duration(*ttlHours) * time.Hour).Format("2006-01-02 15:04:05")
+		}
+		if err := store.CreateAPIKey(context.Background(), sqlite.APIKey{ID: id, ProjectID: *project, Name: *name, Prefix: prefix, KeyHash: hash, ExpiresAt: expiresAt}); err != nil {
 			fmt.Fprintf(os.Stderr, "create key: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Println("API key created (show once):")
 		fmt.Println("id:", id)
 		fmt.Println("project:", *project)
+		if expiresAt != "" {
+			fmt.Println("expires_at:", expiresAt)
+		}
 		fmt.Println("key:", secret)
 	case "list":
 		fs := flag.NewFlagSet("keys list", flag.ExitOnError)
@@ -479,8 +487,12 @@ func runKeys(args []string) {
 			status := "active"
 			if strings.TrimSpace(k.RevokedAt) != "" {
 				status = "revoked"
+			} else if strings.TrimSpace(k.ExpiresAt) != "" {
+				if t, err := time.ParseInLocation("2006-01-02 15:04:05", strings.TrimSpace(k.ExpiresAt), time.UTC); err == nil && !time.Now().UTC().Before(t) {
+					status = "expired"
+				}
 			}
-			fmt.Printf("%s\t%s\t%s\t%s\t%s\n", k.ID, k.ProjectID, k.Name, k.Prefix, status)
+			fmt.Printf("%s\t%s\t%s\t%s\t%s\t%s\n", k.ID, k.ProjectID, k.Name, k.Prefix, status, k.ExpiresAt)
 		}
 	case "revoke":
 		fs := flag.NewFlagSet("keys revoke", flag.ExitOnError)

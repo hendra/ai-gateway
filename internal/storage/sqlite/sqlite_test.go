@@ -79,3 +79,26 @@ func TestUsageRecordCostKnown(t *testing.T) {
 		t.Fatalf("summary cost should sum known only: %+v", sum)
 	}
 }
+
+func TestAPIKeyExpiryPersisted(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx := t.Context()
+	if err := s.CreateProject(ctx, "p1", "p1"); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if err := s.CreateAPIKey(ctx, APIKey{ID: "k1", ProjectID: "p1", Name: "n", Prefix: "pref", KeyHash: "hash1", ExpiresAt: "2099-01-01 00:00:00"}); err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	got, err := s.LookupAPIKey(ctx, "hash1")
+	if err != nil {
+		t.Fatalf("LookupAPIKey: %v", err)
+	}
+	if got.ExpiresAt != "2099-01-01 00:00:00" {
+		t.Fatalf("expires_at=%q", got.ExpiresAt)
+	}
+}

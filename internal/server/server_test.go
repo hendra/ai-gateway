@@ -628,3 +628,34 @@ func TestBudgetEnforcementBlocksWhenExceeded(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthRejectsExpiredKey(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		LookupAPIKey: func(_ context.Context, hash string) (AuthLookupResult, error) {
+			sum := sha256.Sum256([]byte("expired-key"))
+			if hash == hex.EncodeToString(sum[:]) {
+				return AuthLookupResult{Found: true, KeyID: "k-exp", ProjectID: "p1", ExpiresAt: "2000-01-01 00:00:00"}, nil
+			}
+			return AuthLookupResult{Found: false}, nil
+		},
+	})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer expired-key")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "expired") {
+		t.Fatalf("body=%s", w.Body.String())
+	}
+}
