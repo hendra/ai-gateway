@@ -162,6 +162,7 @@ func runStart(args []string) {
 		ReadTimeout:  cfg.Server.ReadTimeout,
 		WriteTimeout: cfg.Server.WriteTimeout,
 		RecordUsage:  recordUsage,
+		RateLimitRPM: cfg.Server.RateLimitRPM,
 	})
 
 	errCh := make(chan error, 1)

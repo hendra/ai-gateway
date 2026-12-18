@@ -34,6 +34,7 @@ type Server struct {
 	log         *slog.Logger
 	http        *http.Server
 	recordUsage func(context.Context, UsageRecord) error
+	rateLimiter *rateLimiter
 }
 
 type Options struct {
@@ -41,10 +42,11 @@ type Options struct {
 	ReadTimeout  time.Duration
 	WriteTimeout time.Duration
 	RecordUsage  func(context.Context, UsageRecord) error
+	RateLimitRPM int
 }
 
 func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, rateLimiter: newRateLimiter(opts.RateLimitRPM)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
@@ -52,9 +54,10 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 
+	handler := withRequestID(withLogging(log, s.withRateLimit(mux)))
 	s.http = &http.Server{
 		Addr:              opts.Addr,
-		Handler:           withRequestID(withLogging(log, mux)),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       opts.ReadTimeout,
 		WriteTimeout:      opts.WriteTimeout,
@@ -155,12 +158,13 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		s.writeGatewayError(w, err)
 		return
 	}
+	s.setRouteHeaders(w, meta)
 	s.recordUsageBestEffort(r.Context(), requestIDFromContext(r.Context()), meta, resp.Usage, "success", resp.Model)
 	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, req providers.ChatRequest) {
-	ch, _, err := s.gateway.ChatCompletionStream(r.Context(), req)
+	ch, meta, err := s.gateway.ChatCompletionStream(r.Context(), req)
 	if err != nil {
 		s.writeGatewayError(w, err)
 		return
@@ -176,6 +180,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, req provid
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
+	s.setRouteHeaders(w, meta)
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
@@ -327,11 +332,12 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "input is required")
 		return
 	}
-	resp, _, err := s.gateway.Embeddings(r.Context(), req)
+	resp, meta, err := s.gateway.Embeddings(r.Context(), req)
 	if err != nil {
 		s.writeGatewayError(w, err)
 		return
 	}
+	s.setRouteHeaders(w, meta)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -362,4 +368,21 @@ func (s *Server) recordUsageBestEffort(ctx context.Context, requestID string, me
 	}
 	// best effort, do not block response
 	_ = s.recordUsage(ctx, rec)
+}
+
+func (s *Server) setRouteHeaders(w http.ResponseWriter, meta gateway.ResultMeta) {
+	if meta.Route != "" {
+		w.Header().Set("X-AI-Gateway-Route", meta.Route)
+	}
+	for i := len(meta.Attempts) - 1; i >= 0; i-- {
+		a := meta.Attempts[i]
+		if a.Status == "success" {
+			w.Header().Set("X-AI-Gateway-Provider", a.Provider)
+			w.Header().Set("X-AI-Gateway-Model", a.Model)
+			break
+		}
+	}
+	if len(meta.Attempts) > 0 {
+		w.Header().Set("X-AI-Gateway-Attempts", fmt.Sprintf("%d", len(meta.Attempts)))
+	}
 }

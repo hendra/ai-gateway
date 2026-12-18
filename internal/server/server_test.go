@@ -332,3 +332,44 @@ func TestFallbackUsingMockScenarios(t *testing.T) {
 		t.Fatalf("expected fallback model m2, got %v", resp["model"])
 	}
 }
+
+func TestRateLimit(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, RateLimitRPM: 1})
+
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		if i == 0 && w.Code != http.StatusOK {
+			t.Fatalf("first status=%d body=%s", w.Code, w.Body.String())
+		}
+		if i == 1 && w.Code != http.StatusTooManyRequests {
+			t.Fatalf("second status=%d body=%s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestExplainabilityHeaders(t *testing.T) {
+	srv := newTestServer(t)
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("X-AI-Gateway-Route"); got != "default" {
+		t.Fatalf("route header=%q", got)
+	}
+	if got := w.Header().Get("X-AI-Gateway-Provider"); got == "" {
+		t.Fatalf("provider header missing")
+	}
+}

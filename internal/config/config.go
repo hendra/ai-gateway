@@ -24,6 +24,7 @@ type ServerConfig struct {
 	Mode         string        `yaml:"mode"`
 	ReadTimeout  time.Duration `yaml:"read_timeout"`
 	WriteTimeout time.Duration `yaml:"write_timeout"`
+	RateLimitRPM int           `yaml:"rate_limit_rpm"`
 }
 
 type StorageConfig struct {
