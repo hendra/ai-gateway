@@ -236,6 +236,7 @@ func runStart(args []string) {
 		RateLimitRPM:                  cfg.Server.RateLimitRPM,
 		AuthEnabled:                   cfg.Auth.Enabled,
 		APIKeys:                       cfg.Auth.APIKeys,
+		AdminToken:                    cfg.Admin.Token,
 		BudgetEnabled:                 cfg.Budgets.Enabled,
 		BudgetReserveMinorUnits:       cfg.Budgets.ReservePerRequestMinorUnit,
 		BudgetGlobalLimitMinorUnits:   cfg.Budgets.GlobalLimitMinorUnits,
@@ -318,6 +319,9 @@ func runConfig(args []string) {
 				redacted = append(redacted, "[REDACTED]")
 			}
 			cfg.Auth.APIKeys = redacted
+		}
+		if strings.TrimSpace(cfg.Admin.Token) != "" {
+			cfg.Admin.Token = "[REDACTED]"
 		}
 		b, err := yaml.Marshal(cfg)
 		if err != nil {

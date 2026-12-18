@@ -16,6 +16,7 @@ type Config struct {
 	Server    ServerConfig              `yaml:"server"`
 	Storage   StorageConfig             `yaml:"storage"`
 	Auth      AuthConfig                `yaml:"auth"`
+	Admin     AdminConfig               `yaml:"admin"`
 	Providers map[string]ProviderConfig `yaml:"providers"`
 	Routes    map[string]RouteConfig    `yaml:"routes"`
 	Pricing   []PricingConfig           `yaml:"pricing"`
@@ -42,6 +43,10 @@ type BudgetsConfig struct {
 type AuthConfig struct {
 	Enabled bool     `yaml:"enabled"`
 	APIKeys []string `yaml:"api_keys"`
+}
+
+type AdminConfig struct {
+	Token string `yaml:"token"`
 }
 
 type ServerConfig struct {

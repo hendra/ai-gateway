@@ -93,6 +93,7 @@ type Server struct {
 	rateLimiter      *rateLimiter
 	authEnabled      bool
 	apiKeys          map[string]struct{}
+	adminToken       string
 	budgets          *budget.Tracker
 	budgetReserve    int64
 	metrics          metrics
@@ -111,6 +112,7 @@ type Options struct {
 	RateLimitRPM                  int
 	AuthEnabled                   bool
 	APIKeys                       []string
+	AdminToken                    string
 	BudgetEnabled                 bool
 	BudgetReserveMinorUnits       int64
 	BudgetGlobalLimitMinorUnits   int64
@@ -125,7 +127,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken)}
 	if opts.BudgetEnabled {
 		bt := budget.New()
 		// Global scope always exists when budgets are enabled; limit 0 means unlimited.
@@ -613,10 +615,26 @@ func (s *Server) setRouteHeaders(w http.ResponseWriter, meta gateway.ResultMeta)
 }
 
 func (s *Server) withAuth(next http.Handler) http.Handler {
-	if !s.authEnabled {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Admin endpoints require admin token when configured.
+		if strings.HasPrefix(r.URL.Path, "/v1/admin/") {
+			if s.adminToken == "" {
+				writeAPIError(w, http.StatusUnauthorized, "authentication_error", "admin token not configured")
+				return
+			}
+			auth := r.Header.Get("Authorization")
+			const prefix = "Bearer "
+			if !strings.HasPrefix(auth, prefix) || strings.TrimSpace(strings.TrimPrefix(auth, prefix)) != s.adminToken {
+				writeAPIError(w, http.StatusUnauthorized, "authentication_error", "invalid admin token")
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !s.authEnabled {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !strings.HasPrefix(r.URL.Path, "/v1/") {
 			next.ServeHTTP(w, r)
 			return
