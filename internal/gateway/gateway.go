@@ -11,7 +11,10 @@ import (
 	"github.com/ai-gateway/ai-gateway/internal/config"
 	"github.com/ai-gateway/ai-gateway/internal/pricing"
 	"github.com/ai-gateway/ai-gateway/internal/providers"
+	"github.com/ai-gateway/ai-gateway/internal/providers/anthropic"
+	"github.com/ai-gateway/ai-gateway/internal/providers/gemini"
 	"github.com/ai-gateway/ai-gateway/internal/providers/mock"
+	"github.com/ai-gateway/ai-gateway/internal/providers/ollama"
 	"github.com/ai-gateway/ai-gateway/internal/providers/openai"
 	"github.com/ai-gateway/ai-gateway/internal/resilience"
 	"github.com/ai-gateway/ai-gateway/internal/routing"
@@ -65,6 +68,12 @@ func New(cfg config.Config) (*Service, error) {
 			svc.providers[name] = mock.NewWithScenario(name, model, p.Scenario, latency)
 		case "openai", "compatible":
 			svc.providers[name] = openai.New(name, p.BaseURL, p.APIKey)
+		case "anthropic":
+			svc.providers[name] = anthropic.New(name, p.BaseURL, p.APIKey)
+		case "gemini":
+			svc.providers[name] = gemini.New(name, p.BaseURL, p.APIKey)
+		case "ollama":
+			svc.providers[name] = ollama.New(name, p.BaseURL)
 		default:
 			// unsupported types are rejected by config validation
 		}
