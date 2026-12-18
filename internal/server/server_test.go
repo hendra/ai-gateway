@@ -610,9 +610,9 @@ func TestBudgetEnforcementBlocksWhenExceeded(t *testing.T) {
 	}
 	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
 		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
-		BudgetEnabled: true,
+		BudgetEnabled:               true,
 		BudgetGlobalLimitMinorUnits: 3,
-		BudgetReserveMinorUnits: 2,
+		BudgetReserveMinorUnits:     2,
 	})
 	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
 	for i := 0; i < 2; i++ {

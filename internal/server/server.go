@@ -98,21 +98,21 @@ type Server struct {
 }
 
 type Options struct {
-	Addr             string
-	ReadTimeout      time.Duration
-	WriteTimeout     time.Duration
-	RecordUsage      func(context.Context, UsageRecord) error
-	RecordTrace      func(context.Context, TraceRecord) error
-	GetTrace         func(context.Context, string) (TraceRecord, error)
-	GetUsageSummary  func(context.Context) (UsageSummary, error)
-	ListUsageRecords func(context.Context, string, int) ([]UsageRecordRow, error)
-	LookupAPIKey     func(context.Context, string) (AuthLookupResult, error)
-	RateLimitRPM     int
-	AuthEnabled      bool
-	APIKeys          []string
-	BudgetEnabled    bool
-	BudgetReserveMinorUnits int64
-	BudgetGlobalLimitMinorUnits int64
+	Addr                          string
+	ReadTimeout                   time.Duration
+	WriteTimeout                  time.Duration
+	RecordUsage                   func(context.Context, UsageRecord) error
+	RecordTrace                   func(context.Context, TraceRecord) error
+	GetTrace                      func(context.Context, string) (TraceRecord, error)
+	GetUsageSummary               func(context.Context) (UsageSummary, error)
+	ListUsageRecords              func(context.Context, string, int) ([]UsageRecordRow, error)
+	LookupAPIKey                  func(context.Context, string) (AuthLookupResult, error)
+	RateLimitRPM                  int
+	AuthEnabled                   bool
+	APIKeys                       []string
+	BudgetEnabled                 bool
+	BudgetReserveMinorUnits       int64
+	BudgetGlobalLimitMinorUnits   int64
 	BudgetProjectLimitsMinorUnits map[string]int64
 }
 

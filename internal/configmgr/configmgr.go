@@ -46,7 +46,8 @@ func Diff(oldText, newText string) string {
 	for i < n && j < m {
 		if oldLines[i] == newLines[j] {
 			fmt.Fprintf(&b, " %s\n", oldLines[i])
-			i++; j++
+			i++
+			j++
 		} else if dp[i+1][j] >= dp[i][j+1] {
 			fmt.Fprintf(&b, "-%s\n", oldLines[i])
 			i++
@@ -169,10 +170,23 @@ func Rollback(activePath, historyDir string) (HistoryEntry, error) {
 		return HistoryEntry{}, fmt.Errorf("create temp config: %w", err)
 	}
 	tmp := f.Name()
-	if _, err := f.Write(b); err != nil { f.Close(); os.Remove(tmp); return HistoryEntry{}, err }
-	if err := f.Close(); err != nil { os.Remove(tmp); return HistoryEntry{}, err }
-	if err := os.Chmod(tmp, 0o600); err != nil { os.Remove(tmp); return HistoryEntry{}, err }
-	if err := os.Rename(tmp, activePath); err != nil { os.Remove(tmp); return HistoryEntry{}, err }
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return HistoryEntry{}, err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return HistoryEntry{}, err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		os.Remove(tmp)
+		return HistoryEntry{}, err
+	}
+	if err := os.Rename(tmp, activePath); err != nil {
+		os.Remove(tmp)
+		return HistoryEntry{}, err
+	}
 	// remove used history entry
 	_ = os.Remove(latest.Path)
 	_ = os.Remove(strings.TrimSuffix(latest.Path, ".yaml") + ".json")

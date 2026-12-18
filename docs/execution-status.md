@@ -57,7 +57,8 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 6. [done] Anthropic/Gemini/Ollama adapters added with mock contract tests; wired into gateway config types. Minimal mapping (chat + basic stream; embeddings unsupported for Anthropic/Gemini).
 7. [done] Config plan/diff/apply/rollback CLI basics added (`internal/configmgr`, CLI subcommands). Atomic file replace + local history.
 8. [done] Dashboard scaffold added (`apps/dashboard` source + embedded dist placeholder) and `/dashboard/` route served by gateway.
-9. [in progress] Add Postgres/Redis modes and integration tests.
+9. [blocked/partial] Postgres/Redis mode implementations not completed. Added env-gated integration test scaffold (`tests/integration_test.go`) that skips unless `TEST_POSTGRES_DSN` / `TEST_REDIS_ADDR` are set. No Postgres/Redis services available in this environment.
+10. [partial] Basic CI workflow added (`.github/workflows/ci.yml`) and a small Go benchmark added. Docs/marketing site, release automation, SBOM/provenance, OTel/Grafana, and full benchmarks remain.
 7. Add config plan/diff/apply/rollback CLI basics.
 8. Scaffold embedded dashboard app and API endpoints.
 9. Add Postgres/Redis modes and integration tests.
@@ -65,11 +66,10 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 
 ## Resume note
 
-- Last completed: dashboard scaffold + embedded placeholder route (task 8).
-- Next exact task: Postgres/Redis modes and integration tests (task 9).
+- Last completed this turn: tasks 4-8 implemented and committed; task 9/10 partially scaffolded.
+- Blocked by environment: no Postgres/Redis services for real distributed-mode integration tests; no Node/npm for dashboard build; no external provider credentials; no publish credentials.
+- Still actionable next (no external services required): implement Postgres storage adapter + Redis limiter/budget coordination behind interfaces with unit tests; add admin/project/key CRUD APIs; add config version metadata/history listing; expand contract tests; add docs pages and reproducible benchmark scripts; wire dashboard build in CI.
 - Budget limitation: reserve is fixed per request (`reserve_per_request_minor_units`); unknown actual cost settles at reserved amount (conservative). Streaming settles conservatively.
 - Adapter limitation: Anthropic/Gemini are minimal chat/stream mappers; embeddings and advanced provider features are not implemented.
-- Config limitation: rollback restores latest history file; no full version metadata index yet.
-- Dashboard limitation: frontend is source scaffold + placeholder dist; no Node build pipeline executed in this environment.
 - Keep migrations in sync: `internal/storage/sqlite/migrations/` (embedded) and `migrations/sqlite/` (project copy).
 - Use `CGO_ENABLED=0` with `/usr/local/go/bin/go` for build/test on this host.

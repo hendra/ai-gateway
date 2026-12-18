@@ -134,7 +134,7 @@ func (p *Provider) ChatCompletion(ctx context.Context, req providers.ChatRequest
 		Created: time.Now().Unix(),
 		Model:   req.Model,
 		Choices: []providers.ChatChoice{{Index: 0, Message: &providers.ChatMessage{Role: "assistant", Content: text}, FinishReason: finish}},
-		Usage: &providers.Usage{PromptTokens: gr.UsageMetadata.PromptTokenCount, CompletionTokens: gr.UsageMetadata.CandidatesTokenCount, TotalTokens: gr.UsageMetadata.TotalTokenCount},
+		Usage:   &providers.Usage{PromptTokens: gr.UsageMetadata.PromptTokenCount, CompletionTokens: gr.UsageMetadata.CandidatesTokenCount, TotalTokens: gr.UsageMetadata.TotalTokenCount},
 	}, nil
 }
 
