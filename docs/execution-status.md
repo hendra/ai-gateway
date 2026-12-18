@@ -52,7 +52,7 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 1. [done] Use SQLite-stored API keys for inference auth (hash lookup, revoked check), keep static config keys as fallback; add tests.
 2. [done] Add project attribution to usage/trace records from authenticated key; enforce basic trace project scoping.
 3. [done] Add usage export endpoint (`/v1/usage/export` CSV/JSON) and usage list filters (project_id, limit).
-4. Add pricing registry + decimal-safe cost estimate fields (unknown price handled explicitly).
+4. [in progress] Add pricing registry + decimal-safe cost estimate fields (unknown price handled explicitly). Registry package added; wiring into config/gateway/usage pending.
 5. Add budget config + in-memory reservation/settle basics and concurrency tests.
 6. Add Anthropic/Gemini/Ollama adapters with mock contract tests.
 7. Add config plan/diff/apply/rollback CLI basics.
@@ -64,5 +64,5 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 
 - Last completed: usage export endpoint with project filter (task 3).
 - Working tree was clean after push.
-- Next exact task: implement task 4 (pricing registry + decimal-safe cost estimate fields, unknown price handled explicitly) in `internal/pricing` + config/gateway/server + tests.
+- Next exact task: wire pricing registry into config (`pricing` section), gateway cost estimation, and usage recording (cost_minor_units/currency/known-unknown) with tests.
 - Use `CGO_ENABLED=0` with `/usr/local/go/bin/go` for build/test on this host.
