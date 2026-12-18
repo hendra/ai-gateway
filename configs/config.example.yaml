@@ -1,0 +1,28 @@
+server:
+  host: 127.0.0.1
+  port: 8080
+  mode: standalone
+
+storage:
+  driver: sqlite
+  dsn: ai-gateway.db
+
+providers:
+  mock:
+    type: mock
+    model: mock-model
+
+  # openai:
+  #   type: openai
+  #   api_key: ${OPENAI_API_KEY}
+  #   base_url: https://api.openai.com/v1
+
+routes:
+  default:
+    strategy: priority
+    targets:
+      - provider: mock
+        model: mock-model
+
+logging:
+  level: info

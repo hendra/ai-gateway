@@ -1,0 +1,37 @@
+# Binaries
+/ai-gateway
+/bin/
+/dist/
+
+# Go
+*.test
+*.out
+coverage.txt
+coverage.html
+
+# Frontend
+node_modules/
+/apps/dashboard/dist/
+/apps/docs/dist/
+/apps/docs/.astro/
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local data
+/ai-gateway.db
+/ai-gateway.db-*
+/data/
+/tmp/
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
+
+# Logs
+*.log

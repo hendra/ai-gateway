@@ -1,0 +1,287 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/ai-gateway/ai-gateway/internal/gateway"
+	"github.com/ai-gateway/ai-gateway/internal/providers"
+)
+
+type Server struct {
+	gateway *gateway.Service
+	log     *slog.Logger
+	http    *http.Server
+}
+
+type Options struct {
+	Addr         string
+	ReadTimeout  time.Duration
+	WriteTimeout time.Duration
+}
+
+func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
+	s := &Server{gateway: gw, log: log}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /readyz", s.handleReady)
+	mux.HandleFunc("GET /v1/models", s.handleModels)
+	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
+
+	s.http = &http.Server{
+		Addr:              opts.Addr,
+		Handler:           withRequestID(withLogging(log, mux)),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       opts.ReadTimeout,
+		WriteTimeout:      opts.WriteTimeout,
+	}
+	return s
+}
+
+func (s *Server) ListenAndServe() error {
+	s.log.Info("server listening", "addr", s.http.Addr)
+	return s.http.ListenAndServe()
+}
+
+func (s *Server) Shutdown(ctx context.Context) error {
+	return s.http.Shutdown(ctx)
+}
+
+func (s *Server) Handler() http.Handler { return s.http.Handler }
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
+}
+
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	models := s.gateway.Models()
+	data := make([]map[string]any, 0, len(models))
+	for _, m := range models {
+		data = append(data, map[string]any{
+			"id":       m,
+			"object":   "model",
+			"owned_by": "ai-gateway",
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+}
+
+type chatCompletionRequest struct {
+	Model       string                  `json:"model"`
+	Messages    []providers.ChatMessage `json:"messages"`
+	Stream      bool                    `json:"stream"`
+	Temperature *float64                `json:"temperature,omitempty"`
+	MaxTokens   *int                    `json:"max_tokens,omitempty"`
+}
+
+func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20) // 2 MiB
+	defer r.Body.Close()
+
+	var req chatCompletionRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "Invalid JSON request: "+err.Error())
+		return
+	}
+	// ensure no trailing junk
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "Invalid JSON request: trailing data")
+		return
+	}
+	if strings.TrimSpace(req.Model) == "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "model is required")
+		return
+	}
+	if len(req.Messages) == 0 {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "messages is required")
+		return
+	}
+	for i, m := range req.Messages {
+		if strings.TrimSpace(m.Role) == "" {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("messages[%d].role is required", i))
+			return
+		}
+		if strings.TrimSpace(m.Content) == "" {
+			writeAPIError(w, http.StatusBadRequest, "invalid_request_error", fmt.Sprintf("messages[%d].content is required", i))
+			return
+		}
+	}
+
+	chatReq := providers.ChatRequest{
+		Model:       req.Model,
+		Messages:    req.Messages,
+		Stream:      req.Stream,
+		Temperature: req.Temperature,
+		MaxTokens:   req.MaxTokens,
+	}
+
+	if req.Stream {
+		s.handleStream(w, r, chatReq)
+		return
+	}
+
+	resp, _, err := s.gateway.ChatCompletion(r.Context(), chatReq)
+	if err != nil {
+		s.writeGatewayError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, req providers.ChatRequest) {
+	ch, _, err := s.gateway.ChatCompletionStream(r.Context(), req)
+	if err != nil {
+		s.writeGatewayError(w, err)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "streaming not supported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if ev.Err != nil {
+				// If stream already started, emit an error event then DONE. Client sees error.
+				_ = writeSSE(w, map[string]any{"error": map[string]any{"message": ev.Err.Error(), "type": "server_error"}})
+				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+				flusher.Flush()
+				return
+			}
+			if ev.Done {
+				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+				flusher.Flush()
+				return
+			}
+			if ev.Response != nil {
+				if err := writeSSE(w, ev.Response); err != nil {
+					return
+				}
+				flusher.Flush()
+			}
+		}
+	}
+}
+
+func (s *Server) writeGatewayError(w http.ResponseWriter, err error) {
+	msg := err.Error()
+	status := http.StatusBadGateway
+	typ := "provider_error"
+	switch {
+	case strings.Contains(msg, "unknown model or route"):
+		status = http.StatusBadRequest
+		typ = "invalid_request_error"
+	case strings.Contains(msg, "no route configured"):
+		status = http.StatusBadRequest
+		typ = "invalid_request_error"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		status = http.StatusGatewayTimeout
+		typ = "timeout_error"
+	}
+	writeAPIError(w, status, typ, msg)
+}
+
+func writeSSE(w http.ResponseWriter, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "data: %s\n\n", b)
+	return err
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeAPIError(w http.ResponseWriter, status int, typ, message string) {
+	writeJSON(w, status, map[string]any{
+		"error": map[string]any{
+			"message": message,
+			"type":    typ,
+			"param":   nil,
+			"code":    nil,
+		},
+	})
+}
+
+type contextKey string
+
+const requestIDKey contextKey = "request_id"
+
+func withRequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rid := r.Header.Get("X-Request-ID")
+		if rid == "" {
+			rid = fmt.Sprintf("req_%d", time.Now().UnixNano())
+		}
+		w.Header().Set("X-Request-ID", rid)
+		ctx := context.WithValue(r.Context(), requestIDKey, rid)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func withLogging(log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: 200}
+		next.ServeHTTP(sw, r)
+		log.Info("request",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", sw.status,
+			"duration_ms", time.Since(start).Milliseconds(),
+			"request_id", r.Header.Get("X-Request-ID"),
+		)
+	})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}

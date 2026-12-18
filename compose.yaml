@@ -1,0 +1,12 @@
+services:
+  ai-gateway:
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./configs/config.example.yaml:/app/config.yaml:ro
+      - ai-gateway-data:/app/data
+    command: ["start", "--config", "/app/config.yaml"]
+
+volumes:
+  ai-gateway-data:

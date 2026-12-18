@@ -1,0 +1,180 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/ai-gateway/ai-gateway/internal/config"
+	"github.com/ai-gateway/ai-gateway/internal/gateway"
+	"github.com/ai-gateway/ai-gateway/internal/server"
+	"github.com/ai-gateway/ai-gateway/internal/storage/sqlite"
+)
+
+var version = "0.1.0-dev"
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+
+	switch os.Args[1] {
+	case "init":
+		runInit(os.Args[2:])
+	case "start":
+		runStart(os.Args[2:])
+	case "version":
+		fmt.Println(version)
+	case "help", "-h", "--help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])
+		usage()
+		os.Exit(2)
+	}
+}
+
+func usage() {
+	fmt.Println(`ai-gateway - lightweight self-hostable AI gateway
+
+Usage:
+  ai-gateway <command> [options]
+
+Commands:
+  init      Create a starter config file
+  start     Start the gateway server
+  version   Print version
+  help      Show this help
+
+Examples:
+  ai-gateway init --config ai-gateway.yaml
+  ai-gateway start --config ai-gateway.yaml`)
+}
+
+func runInit(args []string) {
+	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
+	force := fs.Bool("force", false, "Overwrite existing config")
+	_ = fs.Parse(args)
+
+	if !*force {
+		if _, err := os.Stat(*cfgPath); err == nil {
+			fmt.Fprintf(os.Stderr, "config already exists: %s (use --force to overwrite)\n", *cfgPath)
+			os.Exit(1)
+		}
+	}
+
+	const template = `server:
+  host: 127.0.0.1
+  port: 8080
+  mode: standalone
+
+storage:
+  driver: sqlite
+  dsn: ai-gateway.db
+
+providers:
+  mock:
+    type: mock
+    model: mock-model
+
+routes:
+  default:
+    strategy: priority
+    targets:
+      - provider: mock
+        model: mock-model
+
+logging:
+  level: info
+`
+	if err := os.WriteFile(*cfgPath, []byte(template), 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "write config: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("created config: %s\n", *cfgPath)
+	fmt.Println("next: ai-gateway start --config " + *cfgPath)
+}
+
+func runStart(args []string) {
+	fs := flag.NewFlagSet("start", flag.ExitOnError)
+	cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
+	_ = fs.Parse(args)
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "config error: %v\n", err)
+		os.Exit(1)
+	}
+
+	level := parseLogLevel(cfg.Logging.Level)
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+
+	if cfg.Storage.Driver == "sqlite" {
+		store, err := sqlite.Open(cfg.Storage.DSN)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "storage init error: %v\n", err)
+			os.Exit(1)
+		}
+		defer func() { _ = store.Close() }()
+		log.Info("sqlite storage ready", "dsn", cfg.Storage.DSN)
+	}
+
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gateway init error: %v\n", err)
+		os.Exit(1)
+	}
+
+	srv := server.New(gw, log, server.Options{
+		Addr:         cfg.ListenAddr(),
+		ReadTimeout:  cfg.Server.ReadTimeout,
+		WriteTimeout: cfg.Server.WriteTimeout,
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.ListenAndServe()
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case sig := <-sigCh:
+		log.Info("shutdown signal received", "signal", sig.String())
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			log.Error("graceful shutdown failed", "error", err)
+			os.Exit(1)
+		}
+		log.Info("server stopped")
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("server error", "error", err)
+			os.Exit(1)
+		}
+	}
+}
+
+func parseLogLevel(v string) slog.Level {
+	switch v {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}

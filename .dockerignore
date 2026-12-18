@@ -1,0 +1,14 @@
+.git
+.github
+bin
+dist
+node_modules
+apps/dashboard/dist
+apps/docs/dist
+apps/docs/.astro
+*.db
+*.db-*
+tmp
+.env
+.env.*
+!.env.example
