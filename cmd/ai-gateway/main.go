@@ -16,6 +16,7 @@ import (
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
 	"github.com/ai-gateway/ai-gateway/internal/server"
 	"github.com/ai-gateway/ai-gateway/internal/storage/sqlite"
+	"gopkg.in/yaml.v3"
 )
 
 var version = "0.1.0-dev"
@@ -56,6 +57,7 @@ Commands:
   init            Create a starter config file
   start           Start the gateway server
   config validate Validate a config file
+  config export   Export config with secrets redacted
   doctor          Run basic environment/config checks
   version         Print version
   help            Show this help
@@ -128,6 +130,7 @@ func runStart(args []string) {
 	var recordUsage func(context.Context, server.UsageRecord) error
 	var recordTrace func(context.Context, server.TraceRecord) error
 	var getTrace func(context.Context, string) (server.TraceRecord, error)
+	var getUsageSummary func(context.Context) (server.UsageSummary, error)
 	if cfg.Storage.Driver == "sqlite" {
 		store, err := sqlite.Open(cfg.Storage.DSN)
 		if err != nil {
@@ -169,6 +172,13 @@ func runStart(args []string) {
 			}
 			return server.TraceRecord{RequestID: t.RequestID, Route: t.Route, RequestedModel: t.RequestedModel, Provider: t.Provider, Model: t.Model, Outcome: t.Outcome, AttemptsJSON: t.AttemptsJSON}, nil
 		}
+		getUsageSummary = func(ctx context.Context) (server.UsageSummary, error) {
+			s, err := store.UsageSummary(ctx)
+			if err != nil {
+				return server.UsageSummary{}, err
+			}
+			return server.UsageSummary{Requests: s.Requests, PromptTokens: s.PromptTokens, CompletionTokens: s.CompletionTokens, TotalTokens: s.TotalTokens, CostMinorUnits: s.CostMinorUnits}, nil
+		}
 	}
 
 	gw, err := gateway.New(cfg)
@@ -178,15 +188,16 @@ func runStart(args []string) {
 	}
 
 	srv := server.New(gw, log, server.Options{
-		Addr:         cfg.ListenAddr(),
-		ReadTimeout:  cfg.Server.ReadTimeout,
-		WriteTimeout: cfg.Server.WriteTimeout,
-		RecordUsage:  recordUsage,
-		RecordTrace:  recordTrace,
-		GetTrace:     getTrace,
-		RateLimitRPM: cfg.Server.RateLimitRPM,
-		AuthEnabled:  cfg.Auth.Enabled,
-		APIKeys:      cfg.Auth.APIKeys,
+		Addr:            cfg.ListenAddr(),
+		ReadTimeout:     cfg.Server.ReadTimeout,
+		WriteTimeout:    cfg.Server.WriteTimeout,
+		RecordUsage:     recordUsage,
+		RecordTrace:     recordTrace,
+		GetTrace:        getTrace,
+		GetUsageSummary: getUsageSummary,
+		RateLimitRPM:    cfg.Server.RateLimitRPM,
+		AuthEnabled:     cfg.Auth.Enabled,
+		APIKeys:         cfg.Auth.APIKeys,
 	})
 
 	errCh := make(chan error, 1)
@@ -230,7 +241,7 @@ func parseLogLevel(v string) slog.Level {
 
 func runConfig(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: ai-gateway config validate --config <path>")
+		fmt.Fprintln(os.Stderr, "usage: ai-gateway config <validate|export> --config <path>")
 		os.Exit(2)
 	}
 	switch args[0] {
@@ -244,6 +255,34 @@ func runConfig(args []string) {
 			os.Exit(1)
 		}
 		fmt.Printf("config ok: %s (providers=%d routes=%d mode=%s)\n", *cfgPath, len(cfg.Providers), len(cfg.Routes), cfg.Server.Mode)
+	case "export":
+		fs := flag.NewFlagSet("config export", flag.ExitOnError)
+		cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
+		_ = fs.Parse(args[1:])
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "invalid config: %v\n", err)
+			os.Exit(1)
+		}
+		for name, p := range cfg.Providers {
+			if p.APIKey != "" {
+				p.APIKey = "[REDACTED]"
+				cfg.Providers[name] = p
+			}
+		}
+		if len(cfg.Auth.APIKeys) > 0 {
+			redacted := make([]string, 0, len(cfg.Auth.APIKeys))
+			for range cfg.Auth.APIKeys {
+				redacted = append(redacted, "[REDACTED]")
+			}
+			cfg.Auth.APIKeys = redacted
+		}
+		b, err := yaml.Marshal(cfg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "marshal config: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Print(string(b))
 	default:
 		fmt.Fprintf(os.Stderr, "unknown config command: %s\n", args[0])
 		os.Exit(2)

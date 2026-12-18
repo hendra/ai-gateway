@@ -175,3 +175,19 @@ func (s *Store) GetTrace(ctx context.Context, requestID string) (TraceRecord, er
 		Scan(&t.RequestID, &t.Route, &t.RequestedModel, &t.Provider, &t.Model, &t.Outcome, &t.AttemptsJSON)
 	return t, err
 }
+
+type UsageSummary struct {
+	Requests         int64 `json:"requests"`
+	PromptTokens     int64 `json:"prompt_tokens"`
+	CompletionTokens int64 `json:"completion_tokens"`
+	TotalTokens      int64 `json:"total_tokens"`
+	CostMinorUnits   int64 `json:"estimated_cost_minor_units"`
+}
+
+func (s *Store) UsageSummary(ctx context.Context) (UsageSummary, error) {
+	var out UsageSummary
+	err := s.DB.QueryRowContext(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0), COALESCE(SUM(estimated_cost_minor_units),0)
+		FROM usage_records`).Scan(&out.Requests, &out.PromptTokens, &out.CompletionTokens, &out.TotalTokens, &out.CostMinorUnits)
+	return out, err
+}

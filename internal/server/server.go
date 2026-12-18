@@ -39,29 +39,39 @@ type TraceRecord struct {
 	AttemptsJSON   string
 }
 
+type UsageSummary struct {
+	Requests         int64 `json:"requests"`
+	PromptTokens     int64 `json:"prompt_tokens"`
+	CompletionTokens int64 `json:"completion_tokens"`
+	TotalTokens      int64 `json:"total_tokens"`
+	CostMinorUnits   int64 `json:"estimated_cost_minor_units"`
+}
+
 type Server struct {
-	gateway     *gateway.Service
-	log         *slog.Logger
-	http        *http.Server
-	recordUsage func(context.Context, UsageRecord) error
-	recordTrace func(context.Context, TraceRecord) error
-	getTrace    func(context.Context, string) (TraceRecord, error)
-	rateLimiter *rateLimiter
-	authEnabled bool
-	apiKeys     map[string]struct{}
-	metrics     metrics
+	gateway         *gateway.Service
+	log             *slog.Logger
+	http            *http.Server
+	recordUsage     func(context.Context, UsageRecord) error
+	recordTrace     func(context.Context, TraceRecord) error
+	getTrace        func(context.Context, string) (TraceRecord, error)
+	getUsageSummary func(context.Context) (UsageSummary, error)
+	rateLimiter     *rateLimiter
+	authEnabled     bool
+	apiKeys         map[string]struct{}
+	metrics         metrics
 }
 
 type Options struct {
-	Addr         string
-	ReadTimeout  time.Duration
-	WriteTimeout time.Duration
-	RecordUsage  func(context.Context, UsageRecord) error
-	RecordTrace  func(context.Context, TraceRecord) error
-	GetTrace     func(context.Context, string) (TraceRecord, error)
-	RateLimitRPM int
-	AuthEnabled  bool
-	APIKeys      []string
+	Addr            string
+	ReadTimeout     time.Duration
+	WriteTimeout    time.Duration
+	RecordUsage     func(context.Context, UsageRecord) error
+	RecordTrace     func(context.Context, TraceRecord) error
+	GetTrace        func(context.Context, string) (TraceRecord, error)
+	GetUsageSummary func(context.Context) (UsageSummary, error)
+	RateLimitRPM    int
+	AuthEnabled     bool
+	APIKeys         []string
 }
 
 func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
@@ -72,13 +82,14 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("GET /v1/traces/{id}", s.handleGetTrace)
+	mux.HandleFunc("GET /v1/usage/summary", s.handleUsageSummary)
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 
@@ -507,4 +518,17 @@ func (s *Server) handleGetTrace(w http.ResponseWriter, r *http.Request) {
 		"outcome":         t.Outcome,
 		"attempts":        attempts,
 	})
+}
+
+func (s *Server) handleUsageSummary(w http.ResponseWriter, r *http.Request) {
+	if s.getUsageSummary == nil {
+		writeAPIError(w, http.StatusNotFound, "not_found", "usage store not configured")
+		return
+	}
+	summary, err := s.getUsageSummary(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to read usage summary")
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
 }
