@@ -56,7 +56,8 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 5. [done] Budget config + in-memory reservation/settle basics added (`internal/budget`, server enforcement, config validation). Unknown-cost settles conservatively at reserved amount. Concurrency test included.
 6. [done] Anthropic/Gemini/Ollama adapters added with mock contract tests; wired into gateway config types. Minimal mapping (chat + basic stream; embeddings unsupported for Anthropic/Gemini).
 7. [done] Config plan/diff/apply/rollback CLI basics added (`internal/configmgr`, CLI subcommands). Atomic file replace + local history.
-8. [in progress] Scaffold embedded dashboard app and API endpoints.
+8. [done] Dashboard scaffold added (`apps/dashboard` source + embedded dist placeholder) and `/dashboard/` route served by gateway.
+9. [in progress] Add Postgres/Redis modes and integration tests.
 7. Add config plan/diff/apply/rollback CLI basics.
 8. Scaffold embedded dashboard app and API endpoints.
 9. Add Postgres/Redis modes and integration tests.
@@ -64,10 +65,11 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 
 ## Resume note
 
-- Last completed: config plan/diff/apply/rollback CLI basics (task 7).
-- Next exact task: scaffold embedded dashboard app and API endpoints (task 8).
+- Last completed: dashboard scaffold + embedded placeholder route (task 8).
+- Next exact task: Postgres/Redis modes and integration tests (task 9).
 - Budget limitation: reserve is fixed per request (`reserve_per_request_minor_units`); unknown actual cost settles at reserved amount (conservative). Streaming settles conservatively.
 - Adapter limitation: Anthropic/Gemini are minimal chat/stream mappers; embeddings and advanced provider features are not implemented.
 - Config limitation: rollback restores latest history file; no full version metadata index yet.
+- Dashboard limitation: frontend is source scaffold + placeholder dist; no Node build pipeline executed in this environment.
 - Keep migrations in sync: `internal/storage/sqlite/migrations/` (embedded) and `migrations/sqlite/` (project copy).
 - Use `CGO_ENABLED=0` with `/usr/local/go/bin/go` for build/test on this host.

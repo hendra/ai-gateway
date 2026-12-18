@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/ai-gateway/ai-gateway/apps/dashboard"
 	"github.com/ai-gateway/ai-gateway/internal/budget"
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
 	"github.com/ai-gateway/ai-gateway/internal/providers"
@@ -150,6 +152,13 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 	mux.HandleFunc("GET /v1/usage/export", s.handleUsageExport)
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
+	if dist, err := fs.Sub(dashboard.Dist, "dist"); err == nil {
+		fileServer := http.FileServer(http.FS(dist))
+		mux.Handle("GET /dashboard/", http.StripPrefix("/dashboard/", fileServer))
+		mux.HandleFunc("GET /dashboard", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/dashboard/", http.StatusMovedPermanently)
+		})
+	}
 
 	handler := withRequestID(withLogging(log, s.withAuth(s.withRateLimit(mux))))
 	s.http = &http.Server{
