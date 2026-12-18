@@ -125,6 +125,7 @@ func runStart(args []string) {
 	level := parseLogLevel(cfg.Logging.Level)
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 
+	var recordUsage func(context.Context, server.UsageRecord) error
 	if cfg.Storage.Driver == "sqlite" {
 		store, err := sqlite.Open(cfg.Storage.DSN)
 		if err != nil {
@@ -133,6 +134,21 @@ func runStart(args []string) {
 		}
 		defer func() { _ = store.Close() }()
 		log.Info("sqlite storage ready", "dsn", cfg.Storage.DSN)
+		recordUsage = func(ctx context.Context, r server.UsageRecord) error {
+			return store.RecordUsage(ctx, sqlite.UsageRecord{
+				RequestID:        r.RequestID,
+				ProjectID:        r.ProjectID,
+				Provider:         r.Provider,
+				Model:            r.Model,
+				PromptTokens:     r.PromptTokens,
+				CompletionTokens: r.CompletionTokens,
+				TotalTokens:      r.TotalTokens,
+				CostMinorUnits:   r.CostMinorUnits,
+				Currency:         r.Currency,
+				Outcome:          r.Outcome,
+				Simulated:        r.Simulated,
+			})
+		}
 	}
 
 	gw, err := gateway.New(cfg)
@@ -145,6 +161,7 @@ func runStart(args []string) {
 		Addr:         cfg.ListenAddr(),
 		ReadTimeout:  cfg.Server.ReadTimeout,
 		WriteTimeout: cfg.Server.WriteTimeout,
+		RecordUsage:  recordUsage,
 	})
 
 	errCh := make(chan error, 1)

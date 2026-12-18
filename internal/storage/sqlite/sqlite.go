@@ -111,3 +111,38 @@ func extractUp(sqlText string) string {
 	}
 	return strings.TrimSpace(up)
 }
+
+type UsageRecord struct {
+	RequestID        string
+	ProjectID        string
+	Provider         string
+	Model            string
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	CostMinorUnits   int64
+	Currency         string
+	Outcome          string
+	Simulated        bool
+}
+
+func (s *Store) RecordUsage(ctx context.Context, r UsageRecord) error {
+	if r.Currency == "" {
+		r.Currency = "USD"
+	}
+	sim := 0
+	if r.Simulated {
+		sim = 1
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO usage_records (
+			id, request_id, project_id, provider, model, prompt_tokens, completion_tokens, total_tokens,
+			estimated_cost_minor_units, currency, outcome, simulated
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		fmt.Sprintf("ur_%d", time.Now().UnixNano()),
+		r.RequestID, r.ProjectID, r.Provider, r.Model,
+		r.PromptTokens, r.CompletionTokens, r.TotalTokens,
+		r.CostMinorUnits, r.Currency, r.Outcome, sim,
+	)
+	return err
+}

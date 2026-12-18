@@ -15,20 +15,36 @@ import (
 	"github.com/ai-gateway/ai-gateway/internal/providers"
 )
 
+type UsageRecord struct {
+	RequestID        string
+	ProjectID        string
+	Provider         string
+	Model            string
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	CostMinorUnits   int64
+	Currency         string
+	Outcome          string
+	Simulated        bool
+}
+
 type Server struct {
-	gateway *gateway.Service
-	log     *slog.Logger
-	http    *http.Server
+	gateway     *gateway.Service
+	log         *slog.Logger
+	http        *http.Server
+	recordUsage func(context.Context, UsageRecord) error
 }
 
 type Options struct {
 	Addr         string
 	ReadTimeout  time.Duration
 	WriteTimeout time.Duration
+	RecordUsage  func(context.Context, UsageRecord) error
 }
 
 func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
-	s := &Server{gateway: gw, log: log}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
@@ -134,11 +150,12 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, _, err := s.gateway.ChatCompletion(r.Context(), chatReq)
+	resp, meta, err := s.gateway.ChatCompletion(r.Context(), chatReq)
 	if err != nil {
 		s.writeGatewayError(w, err)
 		return
 	}
+	s.recordUsageBestEffort(r.Context(), requestIDFromContext(r.Context()), meta, resp.Usage, "success", resp.Model)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -316,4 +333,33 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func requestIDFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(requestIDKey).(string)
+	return v
+}
+
+func (s *Server) recordUsageBestEffort(ctx context.Context, requestID string, meta gateway.ResultMeta, usage *providers.Usage, outcome, model string) {
+	if s.recordUsage == nil {
+		return
+	}
+	providerName := ""
+	if len(meta.Attempts) > 0 {
+		providerName = meta.Attempts[len(meta.Attempts)-1].Provider
+	}
+	rec := UsageRecord{
+		RequestID: requestID,
+		Provider:  providerName,
+		Model:     model,
+		Outcome:   outcome,
+		Currency:  "USD",
+	}
+	if usage != nil {
+		rec.PromptTokens = usage.PromptTokens
+		rec.CompletionTokens = usage.CompletionTokens
+		rec.TotalTokens = usage.TotalTokens
+	}
+	// best effort, do not block response
+	_ = s.recordUsage(ctx, rec)
 }
