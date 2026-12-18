@@ -133,3 +133,175 @@ func TestChatCompletionCancellation(t *testing.T) {
 	// The key assertion is no panic and handler returns.
 	_ = w.Code
 }
+
+func TestChatCompletionOpenAICompatibleUpstream(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			t.Fatalf("path=%s", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer upstream-key" {
+			t.Fatalf("auth=%q", got)
+		}
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if req["model"] != "gpt-test" {
+			t.Fatalf("model=%v", req["model"])
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "chatcmpl_upstream_1",
+			"object":  "chat.completion",
+			"created": 1,
+			"model":   "gpt-test",
+			"choices": []map[string]any{{
+				"index":         0,
+				"message":       map[string]any{"role": "assistant", "content": "hello from upstream"},
+				"finish_reason": "stop",
+			}},
+			"usage": map[string]any{"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
+		})
+	}))
+	defer upstream.Close()
+
+	cfg := config.Default()
+	cfg.Providers["openai"] = config.ProviderConfig{Type: "openai", BaseURL: upstream.URL, APIKey: "upstream-key"}
+	cfg.Routes["default"] = config.RouteConfig{Strategy: "priority", Targets: []config.RouteTarget{{Provider: "openai", Model: "gpt-test"}}}
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second})
+
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	choices := resp["choices"].([]any)
+	msg := choices[0].(map[string]any)["message"].(map[string]any)
+	if msg["content"] != "hello from upstream" {
+		t.Fatalf("content=%v", msg["content"])
+	}
+}
+
+func TestChatCompletionOpenAICompatibleUpstreamStream(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		chunks := []string{
+			`{"id":"c1","object":"chat.completion.chunk","model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":""}]}`,
+			`{"id":"c1","object":"chat.completion.chunk","model":"gpt-test","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":""}]}`,
+			`{"id":"c1","object":"chat.completion.chunk","model":"gpt-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		}
+		for _, c := range chunks {
+			_, _ = w.Write([]byte("data: " + c + "\n\n"))
+			flusher.Flush()
+		}
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		flusher.Flush()
+	}))
+	defer upstream.Close()
+
+	cfg := config.Default()
+	cfg.Providers["up"] = config.ProviderConfig{Type: "compatible", BaseURL: upstream.URL, APIKey: "upstream-key"}
+	cfg.Routes["default"] = config.RouteConfig{Strategy: "priority", Targets: []config.RouteTarget{{Provider: "up", Model: "gpt-test"}}}
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second})
+
+	body := `{"model":"default","stream":true,"messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "data: [DONE]") {
+		t.Fatalf("missing DONE: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "\"content\":\"hi\"") {
+		t.Fatalf("missing content: %s", w.Body.String())
+	}
+}
+
+func TestEmbeddings(t *testing.T) {
+	srv := newTestServer(t)
+	body := `{"model":"default","input":"hello world"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp["object"] != "list" {
+		t.Fatalf("object=%v", resp["object"])
+	}
+	data := resp["data"].([]any)
+	if len(data) != 1 {
+		t.Fatalf("data len=%d", len(data))
+	}
+}
+
+func TestFallbackToSecondProvider(t *testing.T) {
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"message": "rate limited"}})
+	}))
+	defer first.Close()
+
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "chatcmpl_2", "object": "chat.completion", "created": 1, "model": "gpt-ok",
+			"choices": []map[string]any{{"index": 0, "message": map[string]any{"role": "assistant", "content": "from second"}, "finish_reason": "stop"}},
+			"usage":   map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+		})
+	}))
+	defer second.Close()
+
+	cfg := config.Default()
+	cfg.Providers["p1"] = config.ProviderConfig{Type: "compatible", BaseURL: first.URL}
+	cfg.Providers["p2"] = config.ProviderConfig{Type: "compatible", BaseURL: second.URL}
+	cfg.Routes["default"] = config.RouteConfig{Strategy: "priority", Targets: []config.RouteTarget{{Provider: "p1", Model: "gpt-bad"}, {Provider: "p2", Model: "gpt-ok"}}}
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second})
+
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	choices := resp["choices"].([]any)
+	msg := choices[0].(map[string]any)["message"].(map[string]any)
+	if msg["content"] != "from second" {
+		t.Fatalf("content=%v", msg["content"])
+	}
+}

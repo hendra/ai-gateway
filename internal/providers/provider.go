@@ -22,10 +22,10 @@ type Usage struct {
 }
 
 type ChatChoice struct {
-	Index        int         `json:"index"`
-	Message      ChatMessage `json:"message,omitempty"`
-	Delta        ChatMessage `json:"delta,omitempty"`
-	FinishReason string      `json:"finish_reason,omitempty"`
+	Index        int          `json:"index"`
+	Message      *ChatMessage `json:"message,omitempty"`
+	Delta        *ChatMessage `json:"delta,omitempty"`
+	FinishReason string       `json:"finish_reason,omitempty"`
 }
 
 type ChatResponse struct {
@@ -34,7 +34,7 @@ type ChatResponse struct {
 	Created int64        `json:"created"`
 	Model   string       `json:"model"`
 	Choices []ChatChoice `json:"choices"`
-	Usage   Usage        `json:"usage,omitempty"`
+	Usage   *Usage       `json:"usage,omitempty"`
 }
 
 type StreamEvent struct {
@@ -43,8 +43,27 @@ type StreamEvent struct {
 	Done     bool
 }
 
+type EmbeddingRequest struct {
+	Model string `json:"model"`
+	Input any    `json:"input"`
+}
+
+type EmbeddingData struct {
+	Object    string    `json:"object"`
+	Embedding []float64 `json:"embedding"`
+	Index     int       `json:"index"`
+}
+
+type EmbeddingResponse struct {
+	Object string          `json:"object"`
+	Data   []EmbeddingData `json:"data"`
+	Model  string          `json:"model"`
+	Usage  Usage           `json:"usage"`
+}
+
 type Provider interface {
 	Name() string
 	ChatCompletion(ctx context.Context, req ChatRequest) (ChatResponse, error)
 	ChatCompletionStream(ctx context.Context, req ChatRequest) (<-chan StreamEvent, error)
+	Embeddings(ctx context.Context, req EmbeddingRequest) (EmbeddingResponse, error)
 }

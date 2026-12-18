@@ -38,6 +38,8 @@ func (p *Provider) ChatCompletion(ctx context.Context, req providers.ChatRequest
 		}
 	}
 	content := reply(req.Messages)
+	promptTokens := estimateTokens(req.Messages)
+	completionTokens := estimateTokens([]providers.ChatMessage{{Content: content}})
 	return providers.ChatResponse{
 		ID:      fmt.Sprintf("chatcmpl_mock_%d", time.Now().UnixNano()),
 		Object:  "chat.completion",
@@ -45,10 +47,10 @@ func (p *Provider) ChatCompletion(ctx context.Context, req providers.ChatRequest
 		Model:   p.modelOr(req.Model),
 		Choices: []providers.ChatChoice{{
 			Index:        0,
-			Message:      providers.ChatMessage{Role: "assistant", Content: content},
+			Message:      &providers.ChatMessage{Role: "assistant", Content: content},
 			FinishReason: "stop",
 		}},
-		Usage: providers.Usage{PromptTokens: estimateTokens(req.Messages), CompletionTokens: estimateTokens([]providers.ChatMessage{{Content: content}}), TotalTokens: estimateTokens(req.Messages) + estimateTokens([]providers.ChatMessage{{Content: content}})},
+		Usage: &providers.Usage{PromptTokens: promptTokens, CompletionTokens: completionTokens, TotalTokens: promptTokens + completionTokens},
 	}, nil
 }
 
@@ -68,7 +70,7 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req providers.ChatR
 		role := "assistant"
 		ch <- providers.StreamEvent{Response: &providers.ChatResponse{
 			ID: id, Object: "chat.completion.chunk", Created: created, Model: model,
-			Choices: []providers.ChatChoice{{Index: 0, Delta: providers.ChatMessage{Role: role}, FinishReason: ""}},
+			Choices: []providers.ChatChoice{{Index: 0, Delta: &providers.ChatMessage{Role: role}}},
 		}}
 		for i, part := range parts {
 			if err := ctx.Err(); err != nil {
@@ -89,12 +91,12 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req providers.ChatR
 			}
 			ch <- providers.StreamEvent{Response: &providers.ChatResponse{
 				ID: id, Object: "chat.completion.chunk", Created: created, Model: model,
-				Choices: []providers.ChatChoice{{Index: 0, Delta: providers.ChatMessage{Content: text}, FinishReason: ""}},
+				Choices: []providers.ChatChoice{{Index: 0, Delta: &providers.ChatMessage{Content: text}}},
 			}}
 		}
 		ch <- providers.StreamEvent{Response: &providers.ChatResponse{
 			ID: id, Object: "chat.completion.chunk", Created: created, Model: model,
-			Choices: []providers.ChatChoice{{Index: 0, Delta: providers.ChatMessage{}, FinishReason: "stop"}},
+			Choices: []providers.ChatChoice{{Index: 0, Delta: &providers.ChatMessage{}, FinishReason: "stop"}},
 		}}
 		ch <- providers.StreamEvent{Done: true}
 	}()
@@ -129,4 +131,60 @@ func estimateTokens(msgs []providers.ChatMessage) int {
 		return 1
 	}
 	return n
+}
+
+func (p *Provider) Embeddings(ctx context.Context, req providers.EmbeddingRequest) (providers.EmbeddingResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return providers.EmbeddingResponse{}, err
+	}
+	inputs := normalizeInputs(req.Input)
+	data := make([]providers.EmbeddingData, 0, len(inputs))
+	for i, in := range inputs {
+		data = append(data, providers.EmbeddingData{
+			Object:    "embedding",
+			Index:     i,
+			Embedding: deterministicVector(in, 8),
+		})
+	}
+	return providers.EmbeddingResponse{
+		Object: "list",
+		Data:   data,
+		Model:  p.modelOr(req.Model),
+		Usage:  providers.Usage{PromptTokens: len(inputs), TotalTokens: len(inputs)},
+	}, nil
+}
+
+func normalizeInputs(input any) []string {
+	switch v := input.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, it := range v {
+			if s, ok := it.(string); ok {
+				out = append(out, s)
+			}
+		}
+		if len(out) == 0 {
+			return []string{fmt.Sprint(v)}
+		}
+		return out
+	default:
+		return []string{fmt.Sprint(v)}
+	}
+}
+
+func deterministicVector(s string, n int) []float64 {
+	v := make([]float64, n)
+	if n == 0 {
+		return v
+	}
+	var sum uint32
+	for i := 0; i < len(s); i++ {
+		sum += uint32(s[i]) * uint32(i+1)
+	}
+	for i := 0; i < n; i++ {
+		v[i] = float64(((sum+uint32(i)*31)%1000))/1000.0 - 0.5
+	}
+	return v
 }

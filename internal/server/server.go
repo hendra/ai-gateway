@@ -34,6 +34,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 	mux.HandleFunc("GET /readyz", s.handleReady)
 	mux.HandleFunc("GET /v1/models", s.handleModels)
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
+	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
 
 	s.http = &http.Server{
 		Addr:              opts.Addr,
@@ -284,4 +285,35 @@ func (w *statusWriter) Flush() {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
+}
+
+func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	defer r.Body.Close()
+
+	var req providers.EmbeddingRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "Invalid JSON request: "+err.Error())
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "Invalid JSON request: trailing data")
+		return
+	}
+	if strings.TrimSpace(req.Model) == "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "model is required")
+		return
+	}
+	if req.Input == nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "input is required")
+		return
+	}
+	resp, _, err := s.gateway.Embeddings(r.Context(), req)
+	if err != nil {
+		s.writeGatewayError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

@@ -162,3 +162,33 @@ func upstreamError(status int, body []byte) error {
 	}
 	return fmt.Errorf("upstream status %d: %s", status, msg)
 }
+
+func (p *Provider) Embeddings(ctx context.Context, req providers.EmbeddingRequest) (providers.EmbeddingResponse, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return providers.EmbeddingResponse{}, fmt.Errorf("marshal request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/embeddings", bytes.NewReader(body))
+	if err != nil {
+		return providers.EmbeddingResponse{}, fmt.Errorf("build request: %w", err)
+	}
+	p.setHeaders(httpReq)
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return providers.EmbeddingResponse{}, fmt.Errorf("upstream request: %w", err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return providers.EmbeddingResponse{}, fmt.Errorf("read upstream response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return providers.EmbeddingResponse{}, upstreamError(resp.StatusCode, respBody)
+	}
+	var out providers.EmbeddingResponse
+	if err := json.Unmarshal(respBody, &out); err != nil {
+		return providers.EmbeddingResponse{}, fmt.Errorf("decode upstream response: %w", err)
+	}
+	return out, nil
+}

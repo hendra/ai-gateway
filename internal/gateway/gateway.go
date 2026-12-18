@@ -2,19 +2,36 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/ai-gateway/ai-gateway/internal/config"
 	"github.com/ai-gateway/ai-gateway/internal/providers"
 	"github.com/ai-gateway/ai-gateway/internal/providers/mock"
 	"github.com/ai-gateway/ai-gateway/internal/providers/openai"
+	"github.com/ai-gateway/ai-gateway/internal/resilience"
 	"github.com/ai-gateway/ai-gateway/internal/routing"
 )
+
+type Attempt struct {
+	Provider string
+	Model    string
+	Status   string
+	Reason   string
+}
+
+type ResultMeta struct {
+	Route    string
+	Attempts []Attempt
+}
 
 type Service struct {
 	cfg       config.Config
 	router    *routing.Router
 	providers map[string]providers.Provider
+	breakers  map[string]*resilience.CircuitBreaker
 }
 
 func New(cfg config.Config) (*Service, error) {
@@ -22,6 +39,7 @@ func New(cfg config.Config) (*Service, error) {
 		cfg:       cfg,
 		router:    routing.New(cfg.Routes),
 		providers: map[string]providers.Provider{},
+		breakers:  map[string]*resilience.CircuitBreaker{},
 	}
 	for name, p := range cfg.Providers {
 		switch p.Type {
@@ -36,46 +54,142 @@ func New(cfg config.Config) (*Service, error) {
 		default:
 			// unsupported types are rejected by config validation
 		}
+		svc.breakers[name] = resilience.NewCircuitBreaker(5, 2, 30*time.Second)
 	}
 	return svc, nil
 }
 
-func (s *Service) ChatCompletion(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, routing.Resolution, error) {
-	res, prov, err := s.resolve(req.Model)
+func (s *Service) ChatCompletion(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, ResultMeta, error) {
+	resolutions, err := s.router.ResolveAll(req.Model)
 	if err != nil {
-		return providers.ChatResponse{}, routing.Resolution{}, err
+		return providers.ChatResponse{}, ResultMeta{}, err
 	}
-	req.Model = res.Model
-	resp, err := prov.ChatCompletion(ctx, req)
-	if err != nil {
-		return providers.ChatResponse{}, res, err
+	meta := ResultMeta{Route: resolutions[0].Route}
+	var lastErr error
+	for _, res := range resolutions {
+		prov, ok := s.providers[res.Provider]
+		if !ok {
+			lastErr = fmt.Errorf("provider %q is not available", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: lastErr.Error()})
+			continue
+		}
+		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
+			lastErr = fmt.Errorf("provider %q circuit breaker open", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})
+			continue
+		}
+		r := req
+		r.Model = res.Model
+		resp, err := prov.ChatCompletion(ctx, r)
+		if err == nil {
+			if br := s.breakers[res.Provider]; br != nil {
+				br.RecordSuccess()
+			}
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "success"})
+			return resp, meta, nil
+		}
+		lastErr = err
+		if br := s.breakers[res.Provider]; br != nil && isRetryable(err) {
+			br.RecordFailure()
+		}
+		meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "error", Reason: err.Error()})
+		if !isRetryable(err) || ctx.Err() != nil {
+			return providers.ChatResponse{}, meta, err
+		}
+		// retryable: try next target
 	}
-	return resp, res, nil
+	if lastErr == nil {
+		lastErr = errors.New("no provider attempts were made")
+	}
+	return providers.ChatResponse{}, meta, lastErr
 }
 
-func (s *Service) ChatCompletionStream(ctx context.Context, req providers.ChatRequest) (<-chan providers.StreamEvent, routing.Resolution, error) {
-	res, prov, err := s.resolve(req.Model)
+func (s *Service) ChatCompletionStream(ctx context.Context, req providers.ChatRequest) (<-chan providers.StreamEvent, ResultMeta, error) {
+	resolutions, err := s.router.ResolveAll(req.Model)
 	if err != nil {
-		return nil, routing.Resolution{}, err
+		return nil, ResultMeta{}, err
 	}
-	req.Model = res.Model
-	ch, err := prov.ChatCompletionStream(ctx, req)
-	if err != nil {
-		return nil, res, err
+	meta := ResultMeta{Route: resolutions[0].Route}
+	var lastErr error
+	for _, res := range resolutions {
+		prov, ok := s.providers[res.Provider]
+		if !ok {
+			lastErr = fmt.Errorf("provider %q is not available", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: lastErr.Error()})
+			continue
+		}
+		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
+			lastErr = fmt.Errorf("provider %q circuit breaker open", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})
+			continue
+		}
+		r := req
+		r.Model = res.Model
+		ch, err := prov.ChatCompletionStream(ctx, r)
+		if err == nil {
+			if br := s.breakers[res.Provider]; br != nil {
+				br.RecordSuccess()
+			}
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "success"})
+			return ch, meta, nil
+		}
+		lastErr = err
+		if br := s.breakers[res.Provider]; br != nil && isRetryable(err) {
+			br.RecordFailure()
+		}
+		meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "error", Reason: err.Error()})
+		if !isRetryable(err) || ctx.Err() != nil {
+			return nil, meta, err
+		}
 	}
-	return ch, res, nil
+	if lastErr == nil {
+		lastErr = errors.New("no provider attempts were made")
+	}
+	return nil, meta, lastErr
 }
 
-func (s *Service) resolve(requested string) (routing.Resolution, providers.Provider, error) {
-	res, err := s.router.Resolve(requested)
+func (s *Service) Embeddings(ctx context.Context, req providers.EmbeddingRequest) (providers.EmbeddingResponse, ResultMeta, error) {
+	resolutions, err := s.router.ResolveAll(req.Model)
 	if err != nil {
-		return routing.Resolution{}, nil, err
+		return providers.EmbeddingResponse{}, ResultMeta{}, err
 	}
-	prov, ok := s.providers[res.Provider]
-	if !ok {
-		return res, nil, fmt.Errorf("provider %q is not available (type may not be implemented in this build)", res.Provider)
+	meta := ResultMeta{Route: resolutions[0].Route}
+	var lastErr error
+	for _, res := range resolutions {
+		prov, ok := s.providers[res.Provider]
+		if !ok {
+			lastErr = fmt.Errorf("provider %q is not available", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: lastErr.Error()})
+			continue
+		}
+		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
+			lastErr = fmt.Errorf("provider %q circuit breaker open", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})
+			continue
+		}
+		r := req
+		r.Model = res.Model
+		resp, err := prov.Embeddings(ctx, r)
+		if err == nil {
+			if br := s.breakers[res.Provider]; br != nil {
+				br.RecordSuccess()
+			}
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "success"})
+			return resp, meta, nil
+		}
+		lastErr = err
+		if br := s.breakers[res.Provider]; br != nil && isRetryable(err) {
+			br.RecordFailure()
+		}
+		meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "error", Reason: err.Error()})
+		if !isRetryable(err) || ctx.Err() != nil {
+			return providers.EmbeddingResponse{}, meta, err
+		}
 	}
-	return res, prov, nil
+	if lastErr == nil {
+		lastErr = errors.New("no provider attempts were made")
+	}
+	return providers.EmbeddingResponse{}, meta, lastErr
 }
 
 func (s *Service) Models() []string {
@@ -83,5 +197,46 @@ func (s *Service) Models() []string {
 	for name := range s.cfg.Routes {
 		out = append(out, name)
 	}
+	sortStrings(out)
 	return out
+}
+
+func sortStrings(s []string) {
+	for i := 0; i < len(s); i++ {
+		for j := i + 1; j < len(s); j++ {
+			if s[j] < s[i] {
+				s[i], s[j] = s[j], s[i]
+			}
+		}
+	}
+}
+
+func isRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	// Do not retry obvious client/auth/config errors.
+	if strings.Contains(msg, "status 400") ||
+		strings.Contains(msg, "status 401") ||
+		strings.Contains(msg, "status 403") ||
+		strings.Contains(msg, "status 404") ||
+		strings.Contains(msg, "unknown model or route") {
+		return false
+	}
+	// Retry common transient upstream failures.
+	if strings.Contains(msg, "status 408") ||
+		strings.Contains(msg, "status 409") ||
+		strings.Contains(msg, "status 429") ||
+		strings.Contains(msg, "status 500") ||
+		strings.Contains(msg, "status 502") ||
+		strings.Contains(msg, "status 503") ||
+		strings.Contains(msg, "status 504") ||
+		strings.Contains(msg, "upstream request") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "timeout") {
+		return true
+	}
+	// For ambiguous/internal upstream errors, be conservative and do not retry by default.
+	return false
 }

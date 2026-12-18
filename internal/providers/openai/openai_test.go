@@ -32,10 +32,10 @@ func TestChatCompletion(t *testing.T) {
 			Model:  "gpt-test",
 			Choices: []providers.ChatChoice{{
 				Index:        0,
-				Message:      providers.ChatMessage{Role: "assistant", Content: "hi"},
+				Message:      &providers.ChatMessage{Role: "assistant", Content: "hi"},
 				FinishReason: "stop",
 			}},
-			Usage: providers.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2},
+			Usage: &providers.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2},
 		})
 	}))
 	defer srv.Close()
@@ -48,8 +48,8 @@ func TestChatCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ChatCompletion: %v", err)
 	}
-	if resp.Choices[0].Message.Content != "hi" {
-		t.Fatalf("content=%q", resp.Choices[0].Message.Content)
+	if resp.Choices[0].Message == nil || resp.Choices[0].Message.Content != "hi" {
+		t.Fatalf("content=%v", resp.Choices[0].Message)
 	}
 }
 

@@ -31,6 +31,10 @@ func main() {
 		runInit(os.Args[2:])
 	case "start":
 		runStart(os.Args[2:])
+	case "config":
+		runConfig(os.Args[2:])
+	case "doctor":
+		runDoctor(os.Args[2:])
 	case "version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
@@ -49,14 +53,17 @@ Usage:
   ai-gateway <command> [options]
 
 Commands:
-  init      Create a starter config file
-  start     Start the gateway server
-  version   Print version
-  help      Show this help
+  init            Create a starter config file
+  start           Start the gateway server
+  config validate Validate a config file
+  doctor          Run basic environment/config checks
+  version         Print version
+  help            Show this help
 
 Examples:
   ai-gateway init --config ai-gateway.yaml
-  ai-gateway start --config ai-gateway.yaml`)
+  ai-gateway start --config ai-gateway.yaml
+  ai-gateway config validate --config ai-gateway.yaml`)
 }
 
 func runInit(args []string) {
@@ -177,4 +184,51 @@ func parseLogLevel(v string) slog.Level {
 	default:
 		return slog.LevelInfo
 	}
+}
+
+func runConfig(args []string) {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "usage: ai-gateway config validate --config <path>")
+		os.Exit(2)
+	}
+	switch args[0] {
+	case "validate":
+		fs := flag.NewFlagSet("config validate", flag.ExitOnError)
+		cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
+		_ = fs.Parse(args[1:])
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "invalid config: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("config ok: %s (providers=%d routes=%d mode=%s)\n", *cfgPath, len(cfg.Providers), len(cfg.Routes), cfg.Server.Mode)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown config command: %s\n", args[0])
+		os.Exit(2)
+	}
+}
+
+func runDoctor(args []string) {
+	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
+	_ = fs.Parse(args)
+
+	fmt.Println("ai-gateway doctor")
+	fmt.Printf("version: %s\n", version)
+	if _, err := os.Stat(*cfgPath); err != nil {
+		fmt.Printf("config: missing (%s)\n", *cfgPath)
+		fmt.Println("hint: run `ai-gateway init --config " + *cfgPath + "`")
+		return
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		fmt.Printf("config: invalid (%v)\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("config: ok (%s)\n", *cfgPath)
+	fmt.Printf("mode: %s\n", cfg.Server.Mode)
+	fmt.Printf("listen: %s\n", cfg.ListenAddr())
+	fmt.Printf("storage: %s (%s)\n", cfg.Storage.Driver, cfg.Storage.DSN)
+	fmt.Printf("providers: %d\n", len(cfg.Providers))
+	fmt.Printf("routes: %d\n", len(cfg.Routes))
 }
