@@ -1,5 +1,9 @@
 # AI Gateway
 
+**One gateway. Any model. Full control.**
+
+A lightweight, self-hostable AI gateway built with Go, designed for developers, startups, and production SaaS applications.
+
 AI Gateway is an open-source, self-hostable AI gateway (in development). It provides one OpenAI-compatible API in front of multiple LLM providers with routing, reliability controls, usage tracking, budgets, and an embedded dashboard.
 
 ## Status
