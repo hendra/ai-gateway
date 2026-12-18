@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ai-gateway/ai-gateway/internal/config"
+	"github.com/ai-gateway/ai-gateway/internal/configmgr"
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
 	"github.com/ai-gateway/ai-gateway/internal/server"
 	"github.com/ai-gateway/ai-gateway/internal/storage/sqlite"
@@ -282,7 +283,7 @@ func parseLogLevel(v string) slog.Level {
 
 func runConfig(args []string) {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: ai-gateway config <validate|export> --config <path>")
+		fmt.Fprintln(os.Stderr, "usage: ai-gateway config <validate|export|plan|diff|apply|rollback> --config <path>")
 		os.Exit(2)
 	}
 	switch args[0] {
@@ -324,8 +325,58 @@ func runConfig(args []string) {
 			os.Exit(1)
 		}
 		fmt.Print(string(b))
+	case "plan", "diff":
+		fs := flag.NewFlagSet("config plan", flag.ExitOnError)
+		active := fs.String("active", "ai-gateway.yaml", "Active config path")
+		next := fs.String("config", "", "New config path")
+		_ = fs.Parse(args[1:])
+		if strings.TrimSpace(*next) == "" {
+			fmt.Fprintln(os.Stderr, "--config is required")
+			os.Exit(2)
+		}
+		if _, err := config.Load(*next); err != nil {
+			fmt.Fprintf(os.Stderr, "invalid config: %v\n", err)
+			os.Exit(1)
+		}
+		out, err := configmgr.Plan(*active, *next)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "plan error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Print(out)
+	case "apply":
+		fs := flag.NewFlagSet("config apply", flag.ExitOnError)
+		active := fs.String("active", "ai-gateway.yaml", "Active config path")
+		next := fs.String("config", "", "New config path")
+		historyDir := fs.String("history-dir", ".ai-gateway/config-history", "Config history directory")
+		_ = fs.Parse(args[1:])
+		if strings.TrimSpace(*next) == "" {
+			fmt.Fprintln(os.Stderr, "--config is required")
+			os.Exit(2)
+		}
+		if _, err := config.Load(*next); err != nil {
+			fmt.Fprintf(os.Stderr, "invalid config: %v\n", err)
+			os.Exit(1)
+		}
+		entry, err := configmgr.Apply(*next, *active, *historyDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "apply error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("applied config: %s (sha256=%s)\n", *active, entry.SHA256)
+	case "rollback":
+		fs := flag.NewFlagSet("config rollback", flag.ExitOnError)
+		active := fs.String("active", "ai-gateway.yaml", "Active config path")
+		historyDir := fs.String("history-dir", ".ai-gateway/config-history", "Config history directory")
+		_ = fs.Parse(args[1:])
+		entry, err := configmgr.Rollback(*active, *historyDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "rollback error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("rolled back config: %s (restored %s)\n", *active, entry.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown config command: %s\n", args[0])
+		fmt.Fprintf(os.Stderr, "unknown config subcommand: %s\n", args[0])
 		os.Exit(2)
 	}
 }
