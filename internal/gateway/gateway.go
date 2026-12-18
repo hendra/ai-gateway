@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand"
 	"strings"
 	"time"
 
@@ -81,15 +82,30 @@ func (s *Service) ChatCompletion(ctx context.Context, req providers.ChatRequest)
 		}
 		r := req
 		r.Model = res.Model
-		resp, err := prov.ChatCompletion(ctx, r)
-		if err == nil {
-			if br := s.breakers[res.Provider]; br != nil {
-				br.RecordSuccess()
+		var resp providers.ChatResponse
+		var err error
+		maxAttempts := 2
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			resp, err = prov.ChatCompletion(ctx, r)
+			if err == nil {
+				if br := s.breakers[res.Provider]; br != nil {
+					br.RecordSuccess()
+				}
+				meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "success"})
+				return resp, meta, nil
 			}
-			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "success"})
-			return resp, meta, nil
+			lastErr = err
+			if !isRetryable(err) || ctx.Err() != nil || attempt == maxAttempts {
+				break
+			}
+			// bounded retry with jittered backoff
+			backoff := time.Duration(50+rand.Intn(100)) * time.Millisecond
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return providers.ChatResponse{}, meta, ctx.Err()
+			}
 		}
-		lastErr = err
 		if br := s.breakers[res.Provider]; br != nil && isRetryable(err) {
 			br.RecordFailure()
 		}
