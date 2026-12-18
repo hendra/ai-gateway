@@ -32,10 +32,12 @@ type StorageConfig struct {
 }
 
 type ProviderConfig struct {
-	Type    string `yaml:"type"`
-	APIKey  string `yaml:"api_key"`
-	BaseURL string `yaml:"base_url"`
-	Model   string `yaml:"model"`
+	Type      string `yaml:"type"`
+	APIKey    string `yaml:"api_key"`
+	BaseURL   string `yaml:"base_url"`
+	Model     string `yaml:"model"`
+	Scenario  string `yaml:"scenario"`
+	LatencyMS int    `yaml:"latency_ms"`
 }
 
 type RouteConfig struct {

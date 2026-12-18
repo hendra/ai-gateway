@@ -305,3 +305,30 @@ func TestFallbackToSecondProvider(t *testing.T) {
 		t.Fatalf("content=%v", msg["content"])
 	}
 }
+
+func TestFallbackUsingMockScenarios(t *testing.T) {
+	cfg := config.Default()
+	cfg.Providers["primary"] = config.ProviderConfig{Type: "mock", Model: "m1", Scenario: "rate_limited"}
+	cfg.Providers["secondary"] = config.ProviderConfig{Type: "mock", Model: "m2", Scenario: "success"}
+	cfg.Routes["default"] = config.RouteConfig{Strategy: "priority", Targets: []config.RouteTarget{{Provider: "primary", Model: "m1"}, {Provider: "secondary", Model: "m2"}}}
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp["model"] != "m2" {
+		t.Fatalf("expected fallback model m2, got %v", resp["model"])
+	}
+}

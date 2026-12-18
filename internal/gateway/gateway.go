@@ -48,7 +48,8 @@ func New(cfg config.Config) (*Service, error) {
 			if model == "" {
 				model = "mock-model"
 			}
-			svc.providers[name] = mock.New(name, model)
+			latency := time.Duration(p.LatencyMS) * time.Millisecond
+			svc.providers[name] = mock.NewWithScenario(name, model, p.Scenario, latency)
 		case "openai", "compatible":
 			svc.providers[name] = openai.New(name, p.BaseURL, p.APIKey)
 		default:

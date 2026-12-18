@@ -11,31 +11,28 @@ import (
 )
 
 type Provider struct {
-	name    string
-	model   string
-	latency time.Duration
-	fail    bool
+	name     string
+	model    string
+	latency  time.Duration
+	scenario string
 }
 
 func New(name, model string) *Provider {
-	return &Provider{name: name, model: model}
+	return &Provider{name: name, model: model, scenario: "success"}
+}
+
+func NewWithScenario(name, model, scenario string, latency time.Duration) *Provider {
+	if scenario == "" {
+		scenario = "success"
+	}
+	return &Provider{name: name, model: model, scenario: scenario, latency: latency}
 }
 
 func (p *Provider) Name() string { return p.name }
 
 func (p *Provider) ChatCompletion(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, error) {
-	if p.fail {
-		return providers.ChatResponse{}, errors.New("mock provider failure")
-	}
-	if err := ctx.Err(); err != nil {
+	if err := p.applyScenario(ctx, false); err != nil {
 		return providers.ChatResponse{}, err
-	}
-	if p.latency > 0 {
-		select {
-		case <-time.After(p.latency):
-		case <-ctx.Done():
-			return providers.ChatResponse{}, ctx.Err()
-		}
 	}
 	content := reply(req.Messages)
 	promptTokens := estimateTokens(req.Messages)
@@ -55,8 +52,8 @@ func (p *Provider) ChatCompletion(ctx context.Context, req providers.ChatRequest
 }
 
 func (p *Provider) ChatCompletionStream(ctx context.Context, req providers.ChatRequest) (<-chan providers.StreamEvent, error) {
-	if p.fail {
-		return nil, errors.New("mock provider failure")
+	if err := p.applyScenario(ctx, true); err != nil {
+		return nil, err
 	}
 	ch := make(chan providers.StreamEvent, 8)
 	go func() {
@@ -66,7 +63,6 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req providers.ChatR
 		id := fmt.Sprintf("chatcmpl_mock_%d", time.Now().UnixNano())
 		created := time.Now().Unix()
 		model := p.modelOr(req.Model)
-		// role delta
 		role := "assistant"
 		ch <- providers.StreamEvent{Response: &providers.ChatResponse{
 			ID: id, Object: "chat.completion.chunk", Created: created, Model: model,
@@ -75,6 +71,10 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req providers.ChatR
 		for i, part := range parts {
 			if err := ctx.Err(); err != nil {
 				ch <- providers.StreamEvent{Err: err}
+				return
+			}
+			if p.scenario == "interrupted_stream" && i == 2 {
+				ch <- providers.StreamEvent{Err: errors.New("upstream stream interrupted")}
 				return
 			}
 			if p.latency > 0 {
@@ -101,6 +101,70 @@ func (p *Provider) ChatCompletionStream(ctx context.Context, req providers.ChatR
 		ch <- providers.StreamEvent{Done: true}
 	}()
 	return ch, nil
+}
+
+func (p *Provider) Embeddings(ctx context.Context, req providers.EmbeddingRequest) (providers.EmbeddingResponse, error) {
+	if err := p.applyScenario(ctx, false); err != nil {
+		return providers.EmbeddingResponse{}, err
+	}
+	inputs := normalizeInputs(req.Input)
+	data := make([]providers.EmbeddingData, 0, len(inputs))
+	for i, in := range inputs {
+		data = append(data, providers.EmbeddingData{
+			Object:    "embedding",
+			Index:     i,
+			Embedding: deterministicVector(in, 8),
+		})
+	}
+	return providers.EmbeddingResponse{
+		Object: "list",
+		Data:   data,
+		Model:  p.modelOr(req.Model),
+		Usage:  providers.Usage{PromptTokens: len(inputs), TotalTokens: len(inputs)},
+	}, nil
+}
+
+func (p *Provider) applyScenario(ctx context.Context, stream bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	switch p.scenario {
+	case "", "success", "streaming_success":
+		// ok
+	case "rate_limited":
+		return errors.New("upstream status 429: rate limited")
+	case "server_error":
+		return errors.New("upstream status 500: internal server error")
+	case "timeout":
+		// simulate slow upstream until context timeout
+		if p.latency > 0 {
+			select {
+			case <-time.After(p.latency):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		} else {
+			select {
+			case <-time.After(5 * time.Second):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return errors.New("upstream status 504: timeout")
+	default:
+		// unknown scenario: fail closed for tests/simulation
+		return fmt.Errorf("mock scenario %q not supported", p.scenario)
+	}
+
+	if p.latency > 0 {
+		select {
+		case <-time.After(p.latency):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	_ = stream
+	return nil
 }
 
 func (p *Provider) modelOr(req string) string {
@@ -131,27 +195,6 @@ func estimateTokens(msgs []providers.ChatMessage) int {
 		return 1
 	}
 	return n
-}
-
-func (p *Provider) Embeddings(ctx context.Context, req providers.EmbeddingRequest) (providers.EmbeddingResponse, error) {
-	if err := ctx.Err(); err != nil {
-		return providers.EmbeddingResponse{}, err
-	}
-	inputs := normalizeInputs(req.Input)
-	data := make([]providers.EmbeddingData, 0, len(inputs))
-	for i, in := range inputs {
-		data = append(data, providers.EmbeddingData{
-			Object:    "embedding",
-			Index:     i,
-			Embedding: deterministicVector(in, 8),
-		})
-	}
-	return providers.EmbeddingResponse{
-		Object: "list",
-		Data:   data,
-		Model:  p.modelOr(req.Model),
-		Usage:  providers.Usage{PromptTokens: len(inputs), TotalTokens: len(inputs)},
-	}, nil
 }
 
 func normalizeInputs(input any) []string {
