@@ -168,6 +168,7 @@ func runStart(args []string) {
 		recordTrace = func(ctx context.Context, t server.TraceRecord) error {
 			return store.RecordTrace(ctx, sqlite.TraceRecord{
 				RequestID:      t.RequestID,
+				ProjectID:      t.ProjectID,
 				Route:          t.Route,
 				RequestedModel: t.RequestedModel,
 				Provider:       t.Provider,
@@ -181,7 +182,7 @@ func runStart(args []string) {
 			if err != nil {
 				return server.TraceRecord{}, err
 			}
-			return server.TraceRecord{RequestID: t.RequestID, Route: t.Route, RequestedModel: t.RequestedModel, Provider: t.Provider, Model: t.Model, Outcome: t.Outcome, AttemptsJSON: t.AttemptsJSON}, nil
+			return server.TraceRecord{RequestID: t.RequestID, ProjectID: t.ProjectID, Route: t.Route, RequestedModel: t.RequestedModel, Provider: t.Provider, Model: t.Model, Outcome: t.Outcome, AttemptsJSON: t.AttemptsJSON}, nil
 		}
 		getUsageSummary = func(ctx context.Context) (server.UsageSummary, error) {
 			s, err := store.UsageSummary(ctx)

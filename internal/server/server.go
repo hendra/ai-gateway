@@ -33,6 +33,7 @@ type UsageRecord struct {
 
 type TraceRecord struct {
 	RequestID      string
+	ProjectID      string
 	Route          string
 	RequestedModel string
 	Provider       string
@@ -511,8 +512,10 @@ func (s *Server) recordTraceBestEffort(ctx context.Context, requestID string, re
 	if b, err := json.Marshal(meta.Attempts); err == nil {
 		attemptsJSON = string(b)
 	}
+	projectID, _ := ctx.Value(authProjectIDKey).(string)
 	_ = s.recordTrace(ctx, TraceRecord{
 		RequestID:      requestID,
+		ProjectID:      projectID,
 		Route:          meta.Route,
 		RequestedModel: requestedModel,
 		Provider:       providerName,
@@ -537,10 +540,15 @@ func (s *Server) handleGetTrace(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "trace not found")
 		return
 	}
+	if projectID, _ := r.Context().Value(authProjectIDKey).(string); projectID != "" && t.ProjectID != "" && t.ProjectID != projectID {
+		writeAPIError(w, http.StatusNotFound, "not_found", "trace not found")
+		return
+	}
 	var attempts any
 	_ = json.Unmarshal([]byte(t.AttemptsJSON), &attempts)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"request_id":      t.RequestID,
+		"project_id":      t.ProjectID,
 		"route":           t.Route,
 		"requested_model": t.RequestedModel,
 		"provider":        t.Provider,

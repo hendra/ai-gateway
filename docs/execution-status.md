@@ -50,7 +50,7 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 ## Next tasks (in order)
 
 1. [done] Use SQLite-stored API keys for inference auth (hash lookup, revoked check), keep static config keys as fallback; add tests.
-2. Add project attribution to usage/trace records from authenticated key; enforce basic project scoping.
+2. [done] Add project attribution to usage/trace records from authenticated key; enforce basic trace project scoping.
 3. Add usage export endpoint (`/v1/usage/export` CSV/JSON) and usage list filters.
 4. Add pricing registry + decimal-safe cost estimate fields (unknown price handled explicitly).
 5. Add budget config + in-memory reservation/settle basics and concurrency tests.
