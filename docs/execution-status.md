@@ -81,9 +81,9 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 4. **Production dashboard (items 6-7)**: rebuild `apps/dashboard` as real React+TS+Vite+Tailwind app with API integration (login, projects, keys, credentials, usage, traces, audit, health), add frontend unit tests and browser E2E tests.
 5. **Observability (item 8)**: add OpenTelemetry traces/metrics export, Prometheus metrics hardening, Grafana dashboard/config.
 6. **Security hardening (item 9)**: audit secret redaction in logs/errors/exports, tighten request validation, SSRF/DNS-rebind guards review, authz boundaries, headers/timeouts.
-7. **CI (item 10)**: update `.github/workflows/ci.yml` to run Go tests, race (amd64), Postgres+Redis service integration tests, frontend tests.
+7. [partial this session] **CI (item 10)**: updated `.github/workflows/ci.yml` to run fmt/vet/test with real Postgres+Redis services and race job on ubuntu-latest (amd64). Frontend test job still pending until dashboard app exists. Workflow not executed in GitHub Actions from this environment.
 8. **Docker/Northflank (items 11-12)**: production Dockerfile/build, compose, Northflank sandbox prep docs/config.
 9. **Docs/marketing/examples (items 13-16)**: Astro+Tailwind marketing site, Astro Starlight docs, SEO/AEO/GEO/CTR, framework integration examples.
 10. **Benchmarks/release/audit (items 17-20)**: reproducible benchmarks, GoReleaser + multi-platform/SBOM/provenance, final security/spec-compliance audit.
 
-**Exact next implementation task:** harden provider/model/project authorization and tenant isolation (items 1-3): add store-level negative isolation tests for budget/audit/project boundaries where missing, confirm admin cross-project behavior is documented, and ensure trace/usage/audit responses never leak secrets across tenants.
+**Exact next implementation task:** implement production React/TypeScript/Vite/Tailwind dashboard (`apps/dashboard`) with real API integration (login, projects, keys, credentials, usage, traces, audit, health), then add frontend unit tests and browser E2E tests (items 6-7). After that: observability (OTel/Prom/Grafana), security hardening pass, Docker/Northflank, Astro marketing/docs, SEO/AEO/GEO/CTR, framework examples, benchmarks, GoReleaser/SBOM/provenance, final compliance audit.
