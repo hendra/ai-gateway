@@ -17,6 +17,7 @@ import (
 
 	"github.com/ai-gateway/ai-gateway/internal/config"
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
+	"github.com/ai-gateway/ai-gateway/internal/limiter"
 )
 
 func newTestServer(t *testing.T) *Server {
@@ -1114,5 +1115,81 @@ func TestGlobalStaticKeyDeniedUsageAndTraceReads(t *testing.T) {
 				t.Fatalf("unexpected data leak: %s", w.Body.String())
 			}
 		})
+	}
+}
+
+type denyLimiter struct {
+	rpmDenied  bool
+	concDenied bool
+}
+
+func (d denyLimiter) Allow(context.Context, string) (limiter.Result, error) {
+	if d.rpmDenied {
+		return limiter.Result{Allowed: false, Limit: 1, Remaining: 0, ResetAt: time.Now().Add(time.Minute), RetryAfter: time.Minute}, nil
+	}
+	return limiter.Result{Allowed: true, Limit: 10, Remaining: 9, ResetAt: time.Now().Add(time.Minute)}, nil
+}
+func (d denyLimiter) Acquire(context.Context, string) (limiter.ReleaseFunc, limiter.Result, error) {
+	if d.concDenied {
+		return nil, limiter.Result{Allowed: false, Limit: 1, Remaining: 0, RetryAfter: time.Second}, nil
+	}
+	return func(context.Context) error { return nil }, limiter.Result{Allowed: true, Limit: 10, Remaining: 9}, nil
+}
+
+func TestRateLimitDeniedByLimiter(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, Limiter: denyLimiter{rpmDenied: true}})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	errObj := resp["error"].(map[string]any)
+	if errObj["type"] != "rate_limit_error" {
+		t.Fatalf("type=%v", errObj["type"])
+	}
+	if !strings.Contains(errObj["message"].(string), "rate limit exceeded") {
+		t.Fatalf("msg=%v", errObj["message"])
+	}
+}
+
+func TestConcurrencyLimitDeniedByLimiter(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, Limiter: denyLimiter{concDenied: true}})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	errObj := resp["error"].(map[string]any)
+	if errObj["type"] != "rate_limit_error" {
+		t.Fatalf("type=%v", errObj["type"])
+	}
+	if !strings.Contains(errObj["message"].(string), "concurrency limit exceeded") {
+		t.Fatalf("msg=%v", errObj["message"])
 	}
 }

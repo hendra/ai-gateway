@@ -57,12 +57,8 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 6. [done] Anthropic/Gemini/Ollama adapters added with mock contract tests; wired into gateway config types. Minimal mapping (chat + basic stream; embeddings unsupported for Anthropic/Gemini).
 7. [done] Config plan/diff/apply/rollback CLI basics added (`internal/configmgr`, CLI subcommands). Atomic file replace + local history.
 8. [done] Dashboard scaffold added (`apps/dashboard` source + embedded dist placeholder) and `/dashboard/` route served by gateway.
-9. [blocked/partial] Postgres/Redis mode implementations not completed. Added env-gated integration test scaffold (`tests/integration_test.go`) that skips unless `TEST_POSTGRES_DSN` / `TEST_REDIS_ADDR` are set. No Postgres/Redis services available in this environment.
+9. [partial] Postgres/Redis mode implementations partially completed. Shared storage contract tests cover SQLite+real Postgres (docker). Redis limiter exists and is wired into runtime; Redis integration test passes against docker redis:7-alpine. Multi-instance Postgres budget verification still pending.
 10. [partial] Basic CI workflow added (`.github/workflows/ci.yml`) and a small Go benchmark added. Docs/marketing site, release automation, SBOM/provenance, OTel/Grafana, and full benchmarks remain.
-7. Add config plan/diff/apply/rollback CLI basics.
-8. Scaffold embedded dashboard app and API endpoints.
-9. Add Postgres/Redis modes and integration tests.
-10. Add docs/marketing/CI/release/benchmarks.
 
 ## Resume note
 
@@ -79,7 +75,7 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 
 ## Still actionable next (exact)
 
-1. **Wire Redis limiter into runtime (item 4)**: add config for distributed limiter (`storage.redis`/`limits`), construct `limiter.Redis` in `cmd/ai-gateway start` when distributed mode/redis configured, pass into server options, replace/augment `withRateLimit` to use limiter interface keyed by project/key/global and add concurrency acquire/release around chat+embeddings. Add server tests for limiter denial. Run Redis integration test (`TEST_REDIS_ADDR`).
+1. [done this session] **Redis limiter wired into runtime (item 4)**: config now supports `server.max_concurrency`, `storage.redis_addr/password/db`; `start` constructs Redis limiter when redis addr configured, else in-memory limiter when limits configured; server uses limiter interface for RPM + concurrency acquire/release on chat/embeddings. Server tests added for limiter denial path. Redis integration test passed (`TEST_REDIS_ADDR=127.0.0.1:56379`, docker redis:7-alpine).
 2. **Multi-instance PostgreSQL budget verification (item 5)**: add env-gated integration test that runs two gateway/server instances against same Postgres and proves budget reservation/settle is atomic (no over-spend). Use real Postgres container.
 3. **Provider/model authz hardening (items 1-2 remaining)**: add store-level negative isolation tests for budget/audit/project boundaries where missing; ensure admin cross-project behavior documented; confirm trace/usage responses never leak secrets.
 4. **Production dashboard (items 6-7)**: rebuild `apps/dashboard` as real React+TS+Vite+Tailwind app with API integration (login, projects, keys, credentials, usage, traces, audit, health), add frontend unit tests and browser E2E tests.
@@ -90,8 +86,4 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 9. **Docs/marketing/examples (items 13-16)**: Astro+Tailwind marketing site, Astro Starlight docs, SEO/AEO/GEO/CTR, framework integration examples.
 10. **Benchmarks/release/audit (items 17-20)**: reproducible benchmarks, GoReleaser + multi-platform/SBOM/provenance, final security/spec-compliance audit.
 
-**Exact next implementation task:** wire `internal/limiter` into server/config/start command (Redis + in-memory fallback), add config schema/validation for redis address and concurrency limits, and add server tests proving distributed limiter denial path; then run Redis integration tests.
-- Budget limitation: reserve is fixed per request (`reserve_per_request_minor_units`); unknown actual cost settles at reserved amount (conservative). Streaming settles conservatively. Server now prefers durable SQLite budget ledger callbacks when configured (reserve/settle/release, idempotent settle). Startup reconcile + stale-reservation expiry sweep and periodic 1m expiry worker added; TTL configurable via `budgets.reservation_ttl_sec` (default 600s). Still missing: richer reconciliation reporting, Postgres-backed accounting, and multi-instance consistency tests.
-- Adapter limitation: Anthropic/Gemini are minimal chat/stream mappers; embeddings and advanced provider features are not implemented.
-- Keep migrations in sync: `internal/storage/sqlite/migrations/` (embedded) and `migrations/sqlite/` (project copy).
-- Use `CGO_ENABLED=0` with `/usr/local/go/bin/go` for build/test on this host; prefer dockerized amd64 Go for race tests.
+**Exact next implementation task:** add env-gated multi-instance PostgreSQL budget verification test (two server instances, same Postgres, concurrent requests) proving no over-spend; then fix any race/atomicity issues found.

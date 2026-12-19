@@ -72,17 +72,21 @@ type ProjectAccessPolicy struct {
 }
 
 type ServerConfig struct {
-	Host         string        `yaml:"host"`
-	Port         int           `yaml:"port"`
-	Mode         string        `yaml:"mode"`
-	ReadTimeout  time.Duration `yaml:"read_timeout"`
-	WriteTimeout time.Duration `yaml:"write_timeout"`
-	RateLimitRPM int           `yaml:"rate_limit_rpm"`
+	Host           string        `yaml:"host"`
+	Port           int           `yaml:"port"`
+	Mode           string        `yaml:"mode"`
+	ReadTimeout    time.Duration `yaml:"read_timeout"`
+	WriteTimeout   time.Duration `yaml:"write_timeout"`
+	RateLimitRPM   int           `yaml:"rate_limit_rpm"`
+	MaxConcurrency int           `yaml:"max_concurrency"`
 }
 
 type StorageConfig struct {
-	Driver string `yaml:"driver"`
-	DSN    string `yaml:"dsn"`
+	Driver        string `yaml:"driver"`
+	DSN           string `yaml:"dsn"`
+	RedisAddr     string `yaml:"redis_addr"`
+	RedisPassword string `yaml:"redis_password"`
+	RedisDB       int    `yaml:"redis_db"`
 }
 
 type ProviderConfig struct {
@@ -227,6 +231,15 @@ func (c Config) Validate() error {
 	var errs []string
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
 		errs = append(errs, "server.port must be between 1 and 65535")
+	}
+	if c.Server.RateLimitRPM < 0 {
+		errs = append(errs, "server.rate_limit_rpm must be non-negative")
+	}
+	if c.Server.MaxConcurrency < 0 {
+		errs = append(errs, "server.max_concurrency must be non-negative")
+	}
+	if c.Storage.RedisDB < 0 {
+		errs = append(errs, "storage.redis_db must be non-negative")
 	}
 	switch c.Server.Mode {
 	case "standalone", "distributed":

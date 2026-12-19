@@ -21,10 +21,12 @@ import (
 	"github.com/ai-gateway/ai-gateway/internal/configmgr"
 	"github.com/ai-gateway/ai-gateway/internal/credentials"
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
+	"github.com/ai-gateway/ai-gateway/internal/limiter"
 	"github.com/ai-gateway/ai-gateway/internal/secrets"
 	"github.com/ai-gateway/ai-gateway/internal/server"
 	"github.com/ai-gateway/ai-gateway/internal/storage/postgres"
 	"github.com/ai-gateway/ai-gateway/internal/storage/sqlite"
+	"github.com/redis/go-redis/v9"
 	"gopkg.in/yaml.v3"
 )
 
@@ -559,6 +561,19 @@ func runStart(args []string) {
 		gw.SetCredentialResolver(credResolver)
 	}
 
+	var lim limiter.Limiter
+	if cfg.Storage.RedisAddr != "" {
+		rdb := redis.NewClient(&redis.Options{Addr: cfg.Storage.RedisAddr, Password: cfg.Storage.RedisPassword, DB: cfg.Storage.RedisDB})
+		if err := rdb.Ping(context.Background()).Err(); err != nil {
+			fmt.Fprintf(os.Stderr, "redis limiter init error: %v\n", err)
+			os.Exit(1)
+		}
+		lim = limiter.NewRedis(rdb, limiter.Config{RPM: cfg.Server.RateLimitRPM, Concurrency: cfg.Server.MaxConcurrency, Window: time.Minute, KeyPrefix: "aigw:"})
+		log.Info("redis limiter enabled", "addr", cfg.Storage.RedisAddr)
+	} else if cfg.Server.RateLimitRPM > 0 || cfg.Server.MaxConcurrency > 0 {
+		lim = limiter.NewInMemory(limiter.Config{RPM: cfg.Server.RateLimitRPM, Concurrency: cfg.Server.MaxConcurrency, Window: time.Minute})
+	}
+
 	srv := server.New(gw, log, server.Options{
 		Addr:                          cfg.ListenAddr(),
 		ReadTimeout:                   cfg.Server.ReadTimeout,
@@ -582,6 +597,8 @@ func runStart(args []string) {
 		SettleBudgetDB:                settleBudgetDB,
 		ReleaseBudgetDB:               releaseBudgetDB,
 		RateLimitRPM:                  cfg.Server.RateLimitRPM,
+		MaxConcurrency:                cfg.Server.MaxConcurrency,
+		Limiter:                       lim,
 		AuthEnabled:                   cfg.Auth.Enabled,
 		APIKeys:                       cfg.Auth.APIKeys,
 		AdminToken:                    cfg.Admin.Token,

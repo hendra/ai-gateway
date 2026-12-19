@@ -19,6 +19,7 @@ import (
 	"github.com/ai-gateway/ai-gateway/apps/dashboard"
 	"github.com/ai-gateway/ai-gateway/internal/budget"
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
+	"github.com/ai-gateway/ai-gateway/internal/limiter"
 	"github.com/ai-gateway/ai-gateway/internal/providers"
 )
 
@@ -170,6 +171,7 @@ type Server struct {
 	settleBudgetDB   func(context.Context, string, int64) error
 	releaseBudgetDB  func(context.Context, string) error
 	rateLimiter      *rateLimiter
+	limiter          limiter.Limiter
 	authEnabled      bool
 	apiKeys          map[string]struct{}
 	adminToken       string
@@ -203,6 +205,8 @@ type Options struct {
 	SettleBudgetDB                func(context.Context, string, int64) error
 	ReleaseBudgetDB               func(context.Context, string) error
 	RateLimitRPM                  int
+	MaxConcurrency                int
+	Limiter                       limiter.Limiter
 	AuthEnabled                   bool
 	APIKeys                       []string
 	AdminToken                    string
@@ -286,6 +290,10 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 		}
 	}
 	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, rotateAPIKey: opts.RotateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, credentials: opts.Credentials, reserveBudgetDB: opts.ReserveBudgetDB, settleBudgetDB: opts.SettleBudgetDB, releaseBudgetDB: opts.ReleaseBudgetDB, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken), adminSessions: newAdminSessions(24 * time.Hour), modelAllowed: opts.ModelAllowed}
+	s.limiter = opts.Limiter
+	if s.limiter == nil && (opts.RateLimitRPM > 0 || opts.MaxConcurrency > 0) {
+		s.limiter = limiter.NewInMemory(limiter.Config{RPM: opts.RateLimitRPM, Concurrency: opts.MaxConcurrency, Window: time.Minute})
+	}
 	if opts.BudgetEnabled {
 		bt := budget.New()
 		// Global scope always exists when budgets are enabled; limit 0 means unlimited.

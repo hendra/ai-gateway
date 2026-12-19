@@ -70,6 +70,25 @@ func TestValidateRejectsUnsupportedMode(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsNegativeRateLimitAndConcurrency(t *testing.T) {
+	cfg := Default()
+	cfg.Server.RateLimitRPM = -1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error")
+	}
+	cfg = Default()
+	cfg.Server.MaxConcurrency = -1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error")
+	}
+	cfg = Default()
+	cfg.Storage.RedisDB = -1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error")
+	}
+}
+
+
 func TestValidatePricingValid(t *testing.T) {
 	cfg := Default()
 	cfg.Pricing = []PricingConfig{{Provider: "mock", Model: "mock-model", InputPer1KMinor: 10, OutputPer1KMinor: 20, Currency: "usd"}}
