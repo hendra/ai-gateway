@@ -19,7 +19,9 @@ import (
 
 	"github.com/ai-gateway/ai-gateway/internal/config"
 	"github.com/ai-gateway/ai-gateway/internal/configmgr"
+	"github.com/ai-gateway/ai-gateway/internal/credentials"
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
+	"github.com/ai-gateway/ai-gateway/internal/secrets"
 	"github.com/ai-gateway/ai-gateway/internal/server"
 	"github.com/ai-gateway/ai-gateway/internal/storage/postgres"
 	"github.com/ai-gateway/ai-gateway/internal/storage/sqlite"
@@ -81,6 +83,37 @@ Examples:
   ai-gateway config validate --config ai-gateway.yaml`)
 }
 
+type credentialManagerAdapter struct{ m *credentials.Manager }
+
+func (a *credentialManagerAdapter) Create(ctx context.Context, projectID, provider, name, secret string) (server.CredentialInfo, error) {
+	info, err := a.m.Create(ctx, projectID, provider, name, secret)
+	if err != nil {
+		return server.CredentialInfo{}, err
+	}
+	return server.CredentialInfo{ID: info.ID, ProjectID: info.ProjectID, Provider: info.Provider, Name: info.Name, KeyVersion: info.KeyVersion, CreatedAt: info.CreatedAt, UpdatedAt: info.UpdatedAt, RevokedAt: info.RevokedAt}, nil
+}
+func (a *credentialManagerAdapter) List(ctx context.Context, projectID string) ([]server.CredentialInfo, error) {
+	items, err := a.m.List(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]server.CredentialInfo, 0, len(items))
+	for _, info := range items {
+		out = append(out, server.CredentialInfo{ID: info.ID, ProjectID: info.ProjectID, Provider: info.Provider, Name: info.Name, KeyVersion: info.KeyVersion, CreatedAt: info.CreatedAt, UpdatedAt: info.UpdatedAt, RevokedAt: info.RevokedAt})
+	}
+	return out, nil
+}
+func (a *credentialManagerAdapter) Rotate(ctx context.Context, id, secret string) (server.CredentialInfo, error) {
+	info, err := a.m.Rotate(ctx, id, secret)
+	if err != nil {
+		return server.CredentialInfo{}, err
+	}
+	return server.CredentialInfo{ID: info.ID, ProjectID: info.ProjectID, Provider: info.Provider, Name: info.Name, KeyVersion: info.KeyVersion, CreatedAt: info.CreatedAt, UpdatedAt: info.UpdatedAt, RevokedAt: info.RevokedAt}, nil
+}
+func (a *credentialManagerAdapter) Revoke(ctx context.Context, id string) error {
+	return a.m.Revoke(ctx, id)
+}
+
 func runInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
@@ -140,6 +173,26 @@ func runStart(args []string) {
 	level := parseLogLevel(cfg.Logging.Level)
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 
+	var keyring *secrets.Keyring
+	if strings.TrimSpace(cfg.Security.MasterKey) != "" {
+		mk, err := secrets.DecodeMasterKey(cfg.Security.MasterKey)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "security.master_key error: %v\n", err)
+			os.Exit(1)
+		}
+		enc, err := secrets.NewVersioned(cfg.Security.MasterKeyVersion, mk)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "security master key init error: %v\n", err)
+			os.Exit(1)
+		}
+		kr, err := secrets.NewKeyring(enc)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "keyring init error: %v\n", err)
+			os.Exit(1)
+		}
+		keyring = kr
+	}
+
 	var recordUsage func(context.Context, server.UsageRecord) error
 	var recordTrace func(context.Context, server.TraceRecord) error
 	var getTrace func(context.Context, string) (server.TraceRecord, error)
@@ -157,6 +210,7 @@ func runStart(args []string) {
 	var reserveBudgetDB func(context.Context, string, string, int64) error
 	var settleBudgetDB func(context.Context, string, int64) error
 	var releaseBudgetDB func(context.Context, string) error
+	var credAdmin server.CredentialAdmin
 	if cfg.Storage.Driver == "sqlite" {
 		store, err := sqlite.Open(cfg.Storage.DSN)
 		if err != nil {
@@ -165,6 +219,9 @@ func runStart(args []string) {
 		}
 		defer func() { _ = store.Close() }()
 		log.Info("sqlite storage ready", "dsn", cfg.Storage.DSN)
+		if keyring != nil {
+			credAdmin = &credentialManagerAdapter{m: credentials.NewManager(store, keyring)}
+		}
 		recordUsage = func(ctx context.Context, r server.UsageRecord) error {
 			return store.RecordUsage(ctx, sqlite.UsageRecord{
 				RequestID:        r.RequestID,
@@ -335,6 +392,9 @@ func runStart(args []string) {
 		}
 		defer func() { _ = store.Close() }()
 		log.Info("postgres storage ready")
+		if keyring != nil {
+			credAdmin = &credentialManagerAdapter{m: credentials.NewManager(store, keyring)}
+		}
 		recordUsage = func(ctx context.Context, r server.UsageRecord) error {
 			return store.RecordUsage(ctx, postgres.UsageRecord{RequestID: r.RequestID, ProjectID: r.ProjectID, Provider: r.Provider, Model: r.Model, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens, TotalTokens: r.TotalTokens, CostMinorUnits: r.CostMinorUnits, CostKnown: r.CostKnown, Currency: r.Currency, Outcome: r.Outcome, Simulated: r.Simulated})
 		}
@@ -498,6 +558,7 @@ func runStart(args []string) {
 		RevokeAPIKey:                  revokeAPIKey,
 		RecordAuditLog:                recordAuditLog,
 		ListAuditLogs:                 listAuditLogs,
+		Credentials:                   credAdmin,
 		ReserveBudgetDB:               reserveBudgetDB,
 		SettleBudgetDB:                settleBudgetDB,
 		ReleaseBudgetDB:               releaseBudgetDB,

@@ -87,3 +87,15 @@ type BudgetState struct {
 	SpentMinorUnits    int64  `json:"spent_minor_units"`
 	ReservedMinorUnits int64  `json:"reserved_minor_units"`
 }
+
+type ProviderCredential struct {
+	ID             string `json:"id"`
+	ProjectID      string `json:"project_id"`
+	Provider       string `json:"provider"`
+	Name           string `json:"name"`
+	EncryptedValue string `json:"-"`
+	KeyVersion     string `json:"key_version"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
+	RevokedAt      string `json:"revoked_at,omitempty"`
+}

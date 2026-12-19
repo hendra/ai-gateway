@@ -129,6 +129,24 @@ type AuditLogInfo struct {
 	CreatedAt  string `json:"created_at"`
 }
 
+type CredentialInfo struct {
+	ID         string `json:"id"`
+	ProjectID  string `json:"project_id"`
+	Provider   string `json:"provider"`
+	Name       string `json:"name"`
+	KeyVersion string `json:"key_version"`
+	CreatedAt  string `json:"created_at"`
+	UpdatedAt  string `json:"updated_at"`
+	RevokedAt  string `json:"revoked_at,omitempty"`
+}
+
+type CredentialAdmin interface {
+	Create(ctx context.Context, projectID, provider, name, secret string) (CredentialInfo, error)
+	List(ctx context.Context, projectID string) ([]CredentialInfo, error)
+	Rotate(ctx context.Context, id, secret string) (CredentialInfo, error)
+	Revoke(ctx context.Context, id string) error
+}
+
 type Server struct {
 	gateway          *gateway.Service
 	log              *slog.Logger
@@ -147,6 +165,7 @@ type Server struct {
 	revokeAPIKey     func(context.Context, string) error
 	recordAuditLog   func(context.Context, AuditEvent) error
 	listAuditLogs    func(context.Context, int) ([]AuditLogInfo, error)
+	credentials      CredentialAdmin
 	reserveBudgetDB  func(context.Context, string, string, int64) error
 	settleBudgetDB   func(context.Context, string, int64) error
 	releaseBudgetDB  func(context.Context, string) error
@@ -179,6 +198,7 @@ type Options struct {
 	RevokeAPIKey                  func(context.Context, string) error
 	RecordAuditLog                func(context.Context, AuditEvent) error
 	ListAuditLogs                 func(context.Context, int) ([]AuditLogInfo, error)
+	Credentials                   CredentialAdmin
 	ReserveBudgetDB               func(context.Context, string, string, int64) error
 	SettleBudgetDB                func(context.Context, string, int64) error
 	ReleaseBudgetDB               func(context.Context, string) error
@@ -265,7 +285,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, rotateAPIKey: opts.RotateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, reserveBudgetDB: opts.ReserveBudgetDB, settleBudgetDB: opts.SettleBudgetDB, releaseBudgetDB: opts.ReleaseBudgetDB, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken), adminSessions: newAdminSessions(24 * time.Hour), modelAllowed: opts.ModelAllowed}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, rotateAPIKey: opts.RotateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, credentials: opts.Credentials, reserveBudgetDB: opts.ReserveBudgetDB, settleBudgetDB: opts.SettleBudgetDB, releaseBudgetDB: opts.ReleaseBudgetDB, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken), adminSessions: newAdminSessions(24 * time.Hour), modelAllowed: opts.ModelAllowed}
 	if opts.BudgetEnabled {
 		bt := budget.New()
 		// Global scope always exists when budgets are enabled; limit 0 means unlimited.
@@ -302,6 +322,10 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 	mux.HandleFunc("POST /v1/admin/keys/{id}/rotate", s.handleAdminRotateKey)
 	mux.HandleFunc("POST /v1/admin/keys/{id}/revoke", s.handleAdminRevokeKey)
 	mux.HandleFunc("GET /v1/admin/audit-logs", s.handleAdminListAuditLogs)
+	mux.HandleFunc("GET /v1/admin/credentials", s.handleAdminListCredentials)
+	mux.HandleFunc("POST /v1/admin/credentials", s.handleAdminCreateCredential)
+	mux.HandleFunc("POST /v1/admin/credentials/{id}/rotate", s.handleAdminRotateCredential)
+	mux.HandleFunc("POST /v1/admin/credentials/{id}/revoke", s.handleAdminRevokeCredential)
 	if dist, err := fs.Sub(dashboard.Dist, "dist"); err == nil {
 		fileServer := http.FileServer(http.FS(dist))
 		mux.Handle("GET /dashboard/", http.StripPrefix("/dashboard/", fileServer))
@@ -1242,4 +1266,90 @@ func (s *Server) handleAdminListAuditLogs(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": items})
+}
+
+func (s *Server) handleAdminListCredentials(w http.ResponseWriter, r *http.Request) {
+	if s.credentials == nil {
+		writeAPIError(w, http.StatusNotImplemented, "not_implemented", "credential store not configured")
+		return
+	}
+	projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
+	items, err := s.credentials.List(r.Context(), projectID)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to list credentials")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": items})
+}
+
+func (s *Server) handleAdminCreateCredential(w http.ResponseWriter, r *http.Request) {
+	if s.credentials == nil {
+		writeAPIError(w, http.StatusNotImplemented, "not_implemented", "credential store not configured")
+		return
+	}
+	var req struct {
+		ProjectID string `json:"project_id"`
+		Provider  string `json:"provider"`
+		Name      string `json:"name"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "invalid JSON body")
+		return
+	}
+	info, err := s.credentials.Create(r.Context(), req.ProjectID, req.Provider, req.Name, req.Secret)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if strings.Contains(err.Error(), "required") || strings.Contains(err.Error(), "not configured") {
+			status = http.StatusBadRequest
+		}
+		writeAPIError(w, status, "invalid_request_error", err.Error())
+		return
+	}
+	s.audit(r.Context(), "credential.create", "provider_credential", info.ID, info.ProjectID, map[string]any{"provider": info.Provider, "name": info.Name, "key_version": info.KeyVersion})
+	writeJSON(w, http.StatusCreated, info)
+}
+
+func (s *Server) handleAdminRotateCredential(w http.ResponseWriter, r *http.Request) {
+	if s.credentials == nil {
+		writeAPIError(w, http.StatusNotImplemented, "not_implemented", "credential store not configured")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "id is required")
+		return
+	}
+	var req struct {
+		Secret string `json:"secret"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "invalid JSON body")
+		return
+	}
+	info, err := s.credentials.Rotate(r.Context(), id, req.Secret)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	s.audit(r.Context(), "credential.rotate", "provider_credential", info.ID, info.ProjectID, map[string]any{"provider": info.Provider, "key_version": info.KeyVersion})
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleAdminRevokeCredential(w http.ResponseWriter, r *http.Request) {
+	if s.credentials == nil {
+		writeAPIError(w, http.StatusNotImplemented, "not_implemented", "credential store not configured")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "id is required")
+		return
+	}
+	if err := s.credentials.Revoke(r.Context(), id); err != nil {
+		writeAPIError(w, http.StatusNotFound, "not_found", "credential not found or already revoked")
+		return
+	}
+	s.audit(r.Context(), "credential.revoke", "provider_credential", id, "", map[string]any{})
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "revoked": true})
 }

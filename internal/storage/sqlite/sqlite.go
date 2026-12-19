@@ -379,6 +379,7 @@ func (s *Store) ListUsageRecords(ctx context.Context, projectID string, limit in
 }
 
 type BudgetState = storage.BudgetState
+type ProviderCredential = storage.ProviderCredential
 
 func (s *Store) UpsertBudgetLimit(ctx context.Context, scope string, limit int64) error {
 	_, err := s.DB.ExecContext(ctx, `
@@ -579,4 +580,72 @@ func (s *Store) ExpireBudgetReservations(ctx context.Context, olderThan time.Dur
 		return 0, err
 	}
 	return int64(len(stale)), nil
+}
+
+func (s *Store) CreateProviderCredential(ctx context.Context, c ProviderCredential) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO provider_credentials(id, project_id, provider, name, encrypted_value, key_version) VALUES(?,?,?,?,?,?)`,
+		c.ID, c.ProjectID, c.Provider, c.Name, c.EncryptedValue, c.KeyVersion)
+	return err
+}
+
+func (s *Store) ListProviderCredentials(ctx context.Context, projectID string) ([]ProviderCredential, error) {
+	q := `SELECT id, project_id, provider, name, encrypted_value, key_version, created_at, updated_at, COALESCE(revoked_at,'') FROM provider_credentials`
+	args := []any{}
+	if strings.TrimSpace(projectID) != "" {
+		q += ` WHERE project_id = ?`
+		args = append(args, projectID)
+	}
+	q += ` ORDER BY created_at DESC`
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProviderCredential
+	for rows.Next() {
+		var c ProviderCredential
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Provider, &c.Name, &c.EncryptedValue, &c.KeyVersion, &c.CreatedAt, &c.UpdatedAt, &c.RevokedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetProviderCredentialByID(ctx context.Context, id string) (ProviderCredential, error) {
+	var c ProviderCredential
+	err := s.DB.QueryRowContext(ctx, `SELECT id, project_id, provider, name, encrypted_value, key_version, created_at, updated_at, COALESCE(revoked_at,'') FROM provider_credentials WHERE id=?`, id).
+		Scan(&c.ID, &c.ProjectID, &c.Provider, &c.Name, &c.EncryptedValue, &c.KeyVersion, &c.CreatedAt, &c.UpdatedAt, &c.RevokedAt)
+	return c, err
+}
+
+func (s *Store) GetActiveProviderCredential(ctx context.Context, projectID, provider string) (ProviderCredential, error) {
+	var c ProviderCredential
+	err := s.DB.QueryRowContext(ctx, `SELECT id, project_id, provider, name, encrypted_value, key_version, created_at, updated_at, COALESCE(revoked_at,'') FROM provider_credentials WHERE project_id=? AND provider=? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1`, projectID, provider).
+		Scan(&c.ID, &c.ProjectID, &c.Provider, &c.Name, &c.EncryptedValue, &c.KeyVersion, &c.CreatedAt, &c.UpdatedAt, &c.RevokedAt)
+	return c, err
+}
+
+func (s *Store) RevokeProviderCredential(ctx context.Context, id string) error {
+	res, err := s.DB.ExecContext(ctx, `UPDATE provider_credentials SET revoked_at=datetime('now'), updated_at=datetime('now') WHERE id=? AND revoked_at IS NULL`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("credential not found or already revoked")
+	}
+	return nil
+}
+
+func (s *Store) RotateProviderCredential(ctx context.Context, id string, encryptedValue string, keyVersion string) error {
+	res, err := s.DB.ExecContext(ctx, `UPDATE provider_credentials SET encrypted_value=?, key_version=?, updated_at=datetime('now') WHERE id=? AND revoked_at IS NULL`, encryptedValue, keyVersion, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return fmt.Errorf("credential not found or already revoked")
+	}
+	return nil
 }

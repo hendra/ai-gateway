@@ -17,6 +17,7 @@ type Config struct {
 	Storage   StorageConfig             `yaml:"storage"`
 	Auth      AuthConfig                `yaml:"auth"`
 	Admin     AdminConfig               `yaml:"admin"`
+	Security  SecurityConfig            `yaml:"security"`
 	Access    AccessConfig              `yaml:"access"`
 	Providers map[string]ProviderConfig `yaml:"providers"`
 	Routes    map[string]RouteConfig    `yaml:"routes"`
@@ -49,6 +50,11 @@ type AuthConfig struct {
 
 type AdminConfig struct {
 	Token string `yaml:"token"`
+}
+
+type SecurityConfig struct {
+	MasterKey        string `yaml:"master_key"`
+	MasterKeyVersion string `yaml:"master_key_version"`
 }
 
 type AccessConfig struct {
@@ -159,6 +165,11 @@ func applyDefaults(cfg *Config) {
 	}
 	cfg.Access.AllowedModels = normalizeStringList(cfg.Access.AllowedModels)
 	cfg.Access.BlockedModels = normalizeStringList(cfg.Access.BlockedModels)
+	cfg.Security.MasterKey = strings.TrimSpace(cfg.Security.MasterKey)
+	cfg.Security.MasterKeyVersion = strings.TrimSpace(cfg.Security.MasterKeyVersion)
+	if cfg.Security.MasterKeyVersion == "" {
+		cfg.Security.MasterKeyVersion = "v1"
+	}
 	for i := range cfg.Pricing {
 		cfg.Pricing[i].Provider = strings.TrimSpace(cfg.Pricing[i].Provider)
 		cfg.Pricing[i].Model = strings.TrimSpace(cfg.Pricing[i].Model)

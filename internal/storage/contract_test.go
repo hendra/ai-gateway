@@ -39,6 +39,12 @@ type Store interface {
 	ExpireBudgetReservations(context.Context, time.Duration) (int64, error)
 	RecordAuditLog(context.Context, storage.AuditLog) error
 	ListAuditLogs(context.Context, int) ([]storage.AuditLog, error)
+	CreateProviderCredential(context.Context, storage.ProviderCredential) error
+	ListProviderCredentials(context.Context, string) ([]storage.ProviderCredential, error)
+	GetProviderCredentialByID(context.Context, string) (storage.ProviderCredential, error)
+	GetActiveProviderCredential(context.Context, string, string) (storage.ProviderCredential, error)
+	RevokeProviderCredential(context.Context, string) error
+	RotateProviderCredential(context.Context, string, string, string) error
 }
 
 func runContract(t *testing.T, s Store) {
@@ -157,6 +163,35 @@ func runContract(t *testing.T, s Store) {
 	st2, _ := s.GetBudgetState(ctx, "project:p1")
 	if st2.ReservedMinorUnits != 0 {
 		t.Fatalf("expected no reserved after release: %#v", st2)
+	}
+
+	// provider credentials (encrypted values stored as given; encryption happens above store)
+	if err := s.CreateProviderCredential(ctx, storage.ProviderCredential{ID: "cred1", ProjectID: "p1", Provider: "openai", Name: "main", EncryptedValue: "enc:v1:cipher", KeyVersion: "v1"}); err != nil {
+		t.Fatalf("CreateProviderCredential: %v", err)
+	}
+	creds, err := s.ListProviderCredentials(ctx, "p1")
+	if err != nil || len(creds) != 1 {
+		t.Fatalf("ListProviderCredentials: %v %#v", err, creds)
+	}
+	if creds[0].EncryptedValue != "enc:v1:cipher" {
+		t.Fatalf("encrypted value mismatch: %#v", creds[0])
+	}
+	active, err := s.GetActiveProviderCredential(ctx, "p1", "openai")
+	if err != nil || active.ID != "cred1" {
+		t.Fatalf("GetActiveProviderCredential: %v %#v", err, active)
+	}
+	if err := s.RotateProviderCredential(ctx, "cred1", "enc:v2:cipher2", "v2"); err != nil {
+		t.Fatalf("RotateProviderCredential: %v", err)
+	}
+	rotated, err := s.GetProviderCredentialByID(ctx, "cred1")
+	if err != nil || rotated.KeyVersion != "v2" || rotated.EncryptedValue != "enc:v2:cipher2" {
+		t.Fatalf("rotated cred: %v %#v", err, rotated)
+	}
+	if err := s.RevokeProviderCredential(ctx, "cred1"); err != nil {
+		t.Fatalf("RevokeProviderCredential: %v", err)
+	}
+	if _, err := s.GetActiveProviderCredential(ctx, "p1", "openai"); err == nil {
+		t.Fatal("expected no active credential after revoke")
 	}
 }
 

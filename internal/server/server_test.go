@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"bufio"
 	"bytes"
 	"context"
@@ -894,5 +895,79 @@ func TestAdminLoginSession(t *testing.T) {
 	srv.Handler().ServeHTTP(w2, req2)
 	if w2.Code != http.StatusUnauthorized {
 		t.Fatalf("after logout status=%d body=%s", w2.Code, w2.Body.String())
+	}
+}
+
+type fakeCredAdmin struct {
+	created CredentialInfo
+	rotated CredentialInfo
+	list    []CredentialInfo
+}
+
+func (f *fakeCredAdmin) Create(_ context.Context, projectID, provider, name, secret string) (CredentialInfo, error) {
+	if secret == "" {
+		return CredentialInfo{}, errors.New("secret is required")
+	}
+	f.created = CredentialInfo{ID: "cred1", ProjectID: projectID, Provider: provider, Name: name, KeyVersion: "v1"}
+	return f.created, nil
+}
+func (f *fakeCredAdmin) List(_ context.Context, projectID string) ([]CredentialInfo, error) {
+	return f.list, nil
+}
+func (f *fakeCredAdmin) Rotate(_ context.Context, id, secret string) (CredentialInfo, error) {
+	if secret == "" {
+		return CredentialInfo{}, errors.New("secret is required")
+	}
+	f.rotated = CredentialInfo{ID: id, ProjectID: "p1", Provider: "openai", Name: "main", KeyVersion: "v2"}
+	return f.rotated, nil
+}
+func (f *fakeCredAdmin) Revoke(_ context.Context, id string) error { return nil }
+
+func TestAdminCredentialCRUDDoesNotExposeSecret(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	admin := &fakeCredAdmin{list: []CredentialInfo{{ID: "cred1", ProjectID: "p1", Provider: "openai", Name: "main", KeyVersion: "v1"}}}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, AdminToken: "admin-secret", Credentials: admin})
+
+	// create
+	req := httptest.NewRequest(http.MethodPost, "/v1/admin/credentials", strings.NewReader(`{"project_id":"p1","provider":"openai","name":"main","secret":"sk-live-secret"}`))
+	req.Header.Set("Authorization", "Bearer admin-secret")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "sk-live-secret") {
+		t.Fatalf("secret leaked: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "cred1") {
+		t.Fatalf("missing id: %s", w.Body.String())
+	}
+
+	// list
+	req2 := httptest.NewRequest(http.MethodGet, "/v1/admin/credentials?project_id=p1", nil)
+	req2.Header.Set("Authorization", "Bearer admin-secret")
+	w2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w2.Code, w2.Body.String())
+	}
+	if strings.Contains(w2.Body.String(), "sk-live-secret") {
+		t.Fatalf("secret leaked in list: %s", w2.Body.String())
+	}
+
+	// rotate
+	req3 := httptest.NewRequest(http.MethodPost, "/v1/admin/credentials/cred1/rotate", strings.NewReader(`{"secret":"sk-rotated"}`))
+	req3.Header.Set("Authorization", "Bearer admin-secret")
+	w3 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w3, req3)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w3.Code, w3.Body.String())
+	}
+	if strings.Contains(w3.Body.String(), "sk-rotated") {
+		t.Fatalf("rotated secret leaked: %s", w3.Body.String())
 	}
 }
