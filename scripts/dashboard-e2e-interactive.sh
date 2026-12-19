@@ -59,6 +59,9 @@ if [ -z "$CHROME_PATH" ]; then
   echo "no chrome binary found" >&2
   exit 1
 fi
+if command -v "$CHROME_PATH" >/dev/null 2>&1; then
+  CHROME_PATH="$(command -v "$CHROME_PATH")"
+fi
 export CHROME_PATH
 
 node "$ROOT/scripts/dashboard-e2e-interactive.mjs"

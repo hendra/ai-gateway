@@ -52,6 +52,9 @@ if [ -z "$CHROME_PATH" ]; then
   echo "no chrome binary found" >&2
   exit 1
 fi
+if command -v "$CHROME_PATH" >/dev/null 2>&1; then
+  CHROME_PATH="$(command -v "$CHROME_PATH")"
+fi
 DOM=$("$CHROME_PATH" --headless=new --no-sandbox --disable-gpu --virtual-time-budget=3000 --dump-dom "http://$ADDR/dashboard/" 2>/dev/null)
 echo "$DOM" | grep -q "AI Gateway"
 echo "$DOM" | grep -q "Admin login"
