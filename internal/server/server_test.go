@@ -1074,3 +1074,45 @@ func TestTraceGetRejectsCrossTenantProject(t *testing.T) {
 		t.Fatalf("leaked other project: %s", w.Body.String())
 	}
 }
+
+func TestGlobalStaticKeyDeniedUsageAndTraceReads(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		APIKeys:     []string{"global-key"},
+		GetUsageSummary: func(_ context.Context, _ string) (UsageSummary, error) {
+			return UsageSummary{Requests: 1}, nil
+		},
+		ListUsageRecords: func(_ context.Context, _ string, _ int) ([]UsageRecordRow, error) {
+			return []UsageRecordRow{{RequestID: "r1", ProjectID: "p1"}}, nil
+		},
+		GetTrace: func(_ context.Context, id string) (TraceRecord, error) {
+			return TraceRecord{RequestID: id, ProjectID: "p1", AttemptsJSON: "[]"}, nil
+		},
+	})
+
+	cases := []struct{ name, method, path string }{
+		{name: "summary", method: http.MethodGet, path: "/v1/usage/summary"},
+		{name: "export", method: http.MethodGet, path: "/v1/usage/export"},
+		{name: "trace", method: http.MethodGet, path: "/v1/traces/req-1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer global-key")
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, req)
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			if strings.Contains(w.Body.String(), `"p1"`) || strings.Contains(w.Body.String(), "requests") {
+				t.Fatalf("unexpected data leak: %s", w.Body.String())
+			}
+		})
+	}
+}

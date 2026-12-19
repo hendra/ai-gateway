@@ -366,8 +366,12 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	models := s.gateway.Models()
+	projectID, _ := r.Context().Value(authProjectIDKey).(string)
 	data := make([]map[string]any, 0, len(models))
 	for _, m := range models {
+		if s.modelAllowed != nil && !s.modelAllowed(projectID, m) {
+			continue
+		}
 		data = append(data, map[string]any{
 			"id":       m,
 			"object":   "model",
@@ -572,6 +576,7 @@ type contextKey string
 const requestIDKey contextKey = "request_id"
 const authProjectIDKey contextKey = "auth_project_id"
 const authKeyIDKey contextKey = "auth_key_id"
+const authGlobalKey contextKey = "auth_global_key"
 
 func withRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -892,7 +897,8 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			return
 		}
 		if _, ok := s.apiKeys[token]; ok {
-			next.ServeHTTP(w, r)
+			ctx := context.WithValue(r.Context(), authGlobalKey, true)
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		if s.lookupAPIKey != nil {
@@ -969,6 +975,12 @@ func (s *Server) handleGetTrace(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "trace store not configured")
 		return
 	}
+	if s.authEnabled {
+		if global, _ := r.Context().Value(authGlobalKey).(bool); global {
+			writeAPIError(w, http.StatusForbidden, "authorization_error", "project-scoped API key required")
+			return
+		}
+	}
 	id := r.PathValue("id")
 	if strings.TrimSpace(id) == "" {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "trace id is required")
@@ -1002,6 +1014,12 @@ func (s *Server) handleUsageSummary(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "usage store not configured")
 		return
 	}
+	if s.authEnabled {
+		if global, _ := r.Context().Value(authGlobalKey).(bool); global {
+			writeAPIError(w, http.StatusForbidden, "authorization_error", "project-scoped API key required")
+			return
+		}
+	}
 	projectID := ""
 	if authProjectID, _ := r.Context().Value(authProjectIDKey).(string); authProjectID != "" {
 		projectID = authProjectID
@@ -1018,6 +1036,12 @@ func (s *Server) handleUsageExport(w http.ResponseWriter, r *http.Request) {
 	if s.listUsageRecords == nil {
 		writeAPIError(w, http.StatusNotFound, "not_found", "usage store not configured")
 		return
+	}
+	if s.authEnabled {
+		if global, _ := r.Context().Value(authGlobalKey).(bool); global {
+			writeAPIError(w, http.StatusForbidden, "authorization_error", "project-scoped API key required")
+			return
+		}
 	}
 	projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
 	if authProjectID, _ := r.Context().Value(authProjectIDKey).(string); authProjectID != "" {

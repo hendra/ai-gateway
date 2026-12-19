@@ -27,6 +27,7 @@ type Store interface {
 	ListAPIKeys(context.Context) ([]storage.APIKey, error)
 	RecordUsage(context.Context, storage.UsageRecord) error
 	UsageSummary(context.Context) (storage.UsageSummary, error)
+	UsageSummaryForProject(context.Context, string) (storage.UsageSummary, error)
 	ListUsageRecords(context.Context, string, int) ([]storage.UsageRecordRow, error)
 	RecordTrace(context.Context, storage.TraceRecord) error
 	GetTrace(context.Context, string) (storage.TraceRecord, error)
@@ -104,6 +105,20 @@ func runContract(t *testing.T, s Store) {
 	if sum.CostMinorUnits != 7 {
 		t.Fatalf("expected only known cost summed, got %#v", sum)
 	}
+	sumP1, err := s.UsageSummaryForProject(ctx, "p1")
+	if err != nil {
+		t.Fatalf("UsageSummaryForProject p1: %v", err)
+	}
+	if sumP1.Requests != 1 || sumP1.TotalTokens != 3 || sumP1.CostMinorUnits != 7 {
+		t.Fatalf("unexpected p1 summary (isolation): %#v", sumP1)
+	}
+	sumP2, err := s.UsageSummaryForProject(ctx, "p2")
+	if err != nil {
+		t.Fatalf("UsageSummaryForProject p2: %v", err)
+	}
+	if sumP2.Requests != 1 || sumP2.TotalTokens != 4 || sumP2.CostMinorUnits != 0 {
+		t.Fatalf("unexpected p2 summary (isolation): %#v", sumP2)
+	}
 	rows, err := s.ListUsageRecords(ctx, "p1", 100)
 	if err != nil {
 		t.Fatalf("ListUsageRecords: %v", err)
@@ -112,6 +127,9 @@ func runContract(t *testing.T, s Store) {
 		if r.ProjectID != "p1" {
 			t.Fatalf("project filter leak: %#v", r)
 		}
+	}
+	if len(rows) != 1 || rows[0].RequestID != "r1" {
+		t.Fatalf("expected only p1 record, got %#v", rows)
 	}
 
 	if err := s.RecordTrace(ctx, storage.TraceRecord{RequestID: "t1", ProjectID: "p1", Route: "default", RequestedModel: "m", Provider: "mock", Model: "m", Outcome: "success", AttemptsJSON: "[]"}); err != nil {
@@ -179,6 +197,19 @@ func runContract(t *testing.T, s Store) {
 	active, err := s.GetActiveProviderCredential(ctx, "p1", "openai")
 	if err != nil || active.ID != "cred1" {
 		t.Fatalf("GetActiveProviderCredential: %v %#v", err, active)
+	}
+	// Cross-tenant isolation: project p2 must not see or resolve p1 credentials.
+	credsP2, err := s.ListProviderCredentials(ctx, "p2")
+	if err != nil {
+		t.Fatalf("ListProviderCredentials p2: %v", err)
+	}
+	for _, c := range credsP2 {
+		if c.ProjectID == "p1" {
+			t.Fatalf("credential isolation leak: p2 listed p1 credential: %#v", c)
+		}
+	}
+	if _, err := s.GetActiveProviderCredential(ctx, "p2", "openai"); err == nil {
+		t.Fatal("expected no active credential for other project")
 	}
 	if err := s.RotateProviderCredential(ctx, "cred1", "enc:v2:cipher2", "v2"); err != nil {
 		t.Fatalf("RotateProviderCredential: %v", err)
