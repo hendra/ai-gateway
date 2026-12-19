@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -13,6 +14,18 @@ type metrics struct {
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if s.adminToken != "" {
+		auth := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		tok := ""
+		if strings.HasPrefix(auth, prefix) {
+			tok = strings.TrimSpace(strings.TrimPrefix(auth, prefix))
+		}
+		if tok == "" || (tok != s.adminToken && (s.adminSessions == nil || !s.adminSessions.valid(tok))) {
+			writeAPIError(w, http.StatusUnauthorized, "authentication_error", "invalid admin credentials")
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	fmt.Fprintf(w, "# HELP ai_gateway_requests_total Total logical requests.\n")
 	fmt.Fprintf(w, "# TYPE ai_gateway_requests_total counter\n")

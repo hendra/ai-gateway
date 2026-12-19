@@ -48,3 +48,20 @@ jobs:
         env:
           TEST_POSTGRES_DSN: postgres://postgres:postgres@127.0.0.1:5432/aigw_test?sslmode=disable
           TEST_REDIS_ADDR: 127.0.0.1:6379
+
+  dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.0"
+      - name: Install
+        run: bun install --frozen-lockfile=false
+      - name: Unit tests
+        run: bun test src/utils.test.ts
+      - name: Build
+        run: bun run build
