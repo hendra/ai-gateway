@@ -26,6 +26,7 @@ import (
 	"github.com/ai-gateway/ai-gateway/internal/server"
 	"github.com/ai-gateway/ai-gateway/internal/storage/postgres"
 	"github.com/ai-gateway/ai-gateway/internal/storage/sqlite"
+	"github.com/ai-gateway/ai-gateway/internal/telemetry"
 	"github.com/redis/go-redis/v9"
 	"gopkg.in/yaml.v3"
 )
@@ -185,6 +186,21 @@ func runStart(args []string) {
 
 	level := parseLogLevel(cfg.Logging.Level)
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+
+	otelSetup, err := telemetry.Init(context.Background(), telemetry.OTELConfig{
+		Enabled:     cfg.Telemetry.OTEL.Enabled,
+		Endpoint:    cfg.Telemetry.OTEL.Endpoint,
+		Insecure:    cfg.Telemetry.OTEL.Insecure,
+		ServiceName: cfg.Telemetry.OTEL.ServiceName,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "telemetry init error: %v\n", err)
+		os.Exit(1)
+	}
+	defer func() { _ = otelSetup.Shutdown(context.Background()) }()
+	if cfg.Telemetry.OTEL.Enabled {
+		log.Info("otel tracing enabled", "endpoint", cfg.Telemetry.OTEL.Endpoint)
+	}
 
 	var keyring *secrets.Keyring
 	if strings.TrimSpace(cfg.Security.MasterKey) != "" {
@@ -578,6 +594,7 @@ func runStart(args []string) {
 		Addr:                          cfg.ListenAddr(),
 		ReadTimeout:                   cfg.Server.ReadTimeout,
 		WriteTimeout:                  cfg.Server.WriteTimeout,
+		Tracer:                        telemetry.Tracer(otelSetup.TracerProvider),
 		RecordUsage:                   recordUsage,
 		RecordTrace:                   recordTrace,
 		GetTrace:                      getTrace,

@@ -48,7 +48,7 @@ Branch: `main`
 
 ## Implemented but needs hardening / incomplete
 
-- OpenTelemetry SDK/exporter integration is not fully implemented (Prometheus metrics endpoint + Grafana artifacts exist; OTEL traces/export config/runtime wiring still pending).
+- OpenTelemetry SDK/exporter integration is partially implemented (config-driven OTLP/HTTP trace exporter + minimal request spans added; Prometheus metrics endpoint + Grafana artifacts exist). Still needs richer span coverage/attributes review, metrics/exporter integration, and observability docs/tests hardening.
 - Dashboard is functional but not fully production-polished (no frontend routing library, limited pagination/filtering, no role management UI, no config editor UI).
 - Security hardening still needs a full audit pass (redaction review, SSRF/DNS rebinding edge cases, request limits/timeouts review, CORS/headers policy, dependency/container scan notes).
 - CI workflow has not executed on GitHub Actions from this environment.
@@ -81,6 +81,14 @@ Branch: `main`
 10. GoReleaser dry-run/release workflow validation, multi-platform builds, SBOM/provenance verification.
 11. Final security and spec-compliance audit with evidence.
 
+## Completed in this continuation
+
+- Added minimal OpenTelemetry trace export wiring (config-driven OTLP/HTTP endpoint, no-op when disabled) in `internal/telemetry` with unit tests.
+- Added OTEL config validation/defaults (`telemetry.otel.*`) and updated `configs/config.example.yaml`.
+- Wired telemetry init/shutdown in `cmd/ai-gateway/main.go` and passed tracer into server.
+- Added minimal request-span instrumentation for chat completions and embeddings handlers (model/stream/provider/outcome attributes, no prompt/key payloads).
+- Verification (this continuation): `CGO_ENABLED=0 /usr/local/go/bin/gofmt -w ...` (touched Go files), `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` passed, `CGO_ENABLED=0 /usr/local/go/bin/go test ./...` passed.
+
 ## Exact next implementation task
 
-Implement minimal OpenTelemetry trace export wiring (config-driven OTLP/HTTP endpoint, no-op when disabled) with unit tests, then add a small request-span instrumentation path in the server; verify with `go test` and update docs/status.
+Harden OTEL/observability: add config/docs for OTEL env/service metadata as needed, add a server test asserting spans are created with a test tracer provider, and review metrics label cardinality/redaction; then continue with dashboard hardening (pagination/filtering/error states) and security hardening audit.

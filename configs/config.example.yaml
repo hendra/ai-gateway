@@ -26,3 +26,11 @@ routes:
 
 logging:
   level: info
+
+# OpenTelemetry traces (optional). When disabled, no exporter is configured.
+# telemetry:
+#   otel:
+#     enabled: true
+#     endpoint: localhost:4318
+#     insecure: true
+#     service_name: ai-gateway

@@ -282,3 +282,30 @@ func TestProjectAccessPolicyModelAndProvider(t *testing.T) {
 		t.Fatal("empty project allows by default")
 	}
 }
+
+func TestTelemetryOTELValidation(t *testing.T) {
+	cfg := Default()
+	cfg.Telemetry.OTEL.Enabled = true
+	cfg.Telemetry.OTEL.Endpoint = "localhost:4318"
+	applyDefaults(&cfg)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected valid otel config: %v", err)
+	}
+
+	bad := Default()
+	bad.Telemetry.OTEL.Enabled = true
+	bad.Telemetry.OTEL.Endpoint = "not a valid endpoint"
+	applyDefaults(&bad)
+	bad.Telemetry.OTEL.Endpoint = "not a valid endpoint"
+	if err := bad.Validate(); err == nil {
+		t.Fatalf("expected invalid endpoint error")
+	}
+
+	urlCfg := Default()
+	urlCfg.Telemetry.OTEL.Enabled = true
+	urlCfg.Telemetry.OTEL.Endpoint = "http://collector:4318"
+	applyDefaults(&urlCfg)
+	if err := urlCfg.Validate(); err != nil {
+		t.Fatalf("expected valid URL endpoint: %v", err)
+	}
+}

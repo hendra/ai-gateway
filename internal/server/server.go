@@ -21,6 +21,10 @@ import (
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
 	"github.com/ai-gateway/ai-gateway/internal/limiter"
 	"github.com/ai-gateway/ai-gateway/internal/providers"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 type UsageRecord struct {
@@ -152,6 +156,7 @@ type Server struct {
 	gateway          *gateway.Service
 	log              *slog.Logger
 	http             *http.Server
+	tracer           trace.Tracer
 	recordUsage      func(context.Context, UsageRecord) error
 	recordTrace      func(context.Context, TraceRecord) error
 	getTrace         func(context.Context, string) (TraceRecord, error)
@@ -215,6 +220,7 @@ type Options struct {
 	BudgetReserveMinorUnits       int64
 	BudgetGlobalLimitMinorUnits   int64
 	BudgetProjectLimitsMinorUnits map[string]int64
+	Tracer                        trace.Tracer
 }
 
 type adminSessions struct {
@@ -289,7 +295,11 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, rotateAPIKey: opts.RotateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, credentials: opts.Credentials, reserveBudgetDB: opts.ReserveBudgetDB, settleBudgetDB: opts.SettleBudgetDB, releaseBudgetDB: opts.ReleaseBudgetDB, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken), adminSessions: newAdminSessions(24 * time.Hour), modelAllowed: opts.ModelAllowed}
+	tr := opts.Tracer
+	if tr == nil {
+		tr = noop.NewTracerProvider().Tracer("ai-gateway")
+	}
+	s := &Server{gateway: gw, log: log, tracer: tr, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, rotateAPIKey: opts.RotateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, credentials: opts.Credentials, reserveBudgetDB: opts.ReserveBudgetDB, settleBudgetDB: opts.SettleBudgetDB, releaseBudgetDB: opts.ReleaseBudgetDB, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken), adminSessions: newAdminSessions(24 * time.Hour), modelAllowed: opts.ModelAllowed}
 	s.limiter = opts.Limiter
 	if s.limiter == nil && (opts.RateLimitRPM > 0 || opts.MaxConcurrency > 0) {
 		s.limiter = limiter.NewInMemory(limiter.Config{RPM: opts.RateLimitRPM, Concurrency: opts.MaxConcurrency, Window: time.Minute})
@@ -399,6 +409,9 @@ type chatCompletionRequest struct {
 
 func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	s.metrics.requestsTotal.Add(1)
+	ctx, span := s.tracer.Start(r.Context(), "gateway.chat_completions")
+	r = r.WithContext(ctx)
+	defer span.End()
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20) // 2 MiB
 	defer r.Body.Close()
 
@@ -445,6 +458,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		Temperature: req.Temperature,
 		MaxTokens:   req.MaxTokens,
 	}
+	span.SetAttributes(attribute.String("ai.model", req.Model), attribute.Bool("ai.stream", req.Stream))
 
 	if req.Stream {
 		s.metrics.streamRequests.Add(1)
@@ -454,6 +468,8 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	hold, err := s.reserveBudget(r.Context())
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "budget_exceeded")
 		writeAPIError(w, http.StatusPaymentRequired, "budget_exceeded", err.Error())
 		return
 	}
@@ -461,6 +477,8 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.releaseBudget(hold)
 		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "completion_failed")
 		s.writeGatewayError(w, err)
 		return
 	}
@@ -469,12 +487,16 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	rec := s.recordUsageBestEffort(r.Context(), rid, meta, resp.Usage, "success", resp.Model)
 	s.settleBudget(hold, rec)
 	s.recordTraceBestEffort(r.Context(), rid, req.Model, meta, "success", resp.Model)
+	span.SetAttributes(attribute.String("ai.provider", providerFromMeta(meta)), attribute.String("ai.resolved_model", resp.Model), attribute.String("ai.outcome", "success"))
 	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, req providers.ChatRequest) {
+	span := trace.SpanFromContext(r.Context())
 	hold, err := s.reserveBudget(r.Context())
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "budget_exceeded")
 		writeAPIError(w, http.StatusPaymentRequired, "budget_exceeded", err.Error())
 		return
 	}
@@ -483,12 +505,15 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, req provid
 	if err != nil {
 		s.releaseBudget(hold)
 		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "stream_setup_failed")
 		s.writeGatewayError(w, err)
 		return
 	}
 	s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "success", req.Model)
 	// Streaming usage is not yet accounted; settle conservatively at reserved amount.
 	s.settleBudget(hold, UsageRecord{CostKnown: false})
+	span.SetAttributes(attribute.String("ai.provider", providerFromMeta(meta)), attribute.String("ai.outcome", "stream_started"))
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -636,6 +661,9 @@ func (w *statusWriter) Unwrap() http.ResponseWriter {
 
 func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	s.metrics.requestsTotal.Add(1)
+	ctx, span := s.tracer.Start(r.Context(), "gateway.embeddings")
+	r = r.WithContext(ctx)
+	defer span.End()
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 	defer r.Body.Close()
 
@@ -663,8 +691,11 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "input is required")
 		return
 	}
+	span.SetAttributes(attribute.String("ai.model", req.Model), attribute.Bool("ai.stream", false))
 	hold, err := s.reserveBudget(r.Context())
 	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "budget_exceeded")
 		writeAPIError(w, http.StatusPaymentRequired, "budget_exceeded", err.Error())
 		return
 	}
@@ -672,6 +703,8 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.releaseBudget(hold)
 		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "embedding_failed")
 		s.writeGatewayError(w, err)
 		return
 	}
@@ -680,12 +713,25 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	rec := s.recordUsageBestEffort(r.Context(), rid, meta, &resp.Usage, "success", resp.Model)
 	s.settleBudget(hold, rec)
 	s.recordTraceBestEffort(r.Context(), rid, req.Model, meta, "success", resp.Model)
+	span.SetAttributes(attribute.String("ai.provider", providerFromMeta(meta)), attribute.String("ai.resolved_model", resp.Model), attribute.String("ai.outcome", "success"))
 	writeJSON(w, http.StatusOK, resp)
 }
 
 func requestIDFromContext(ctx context.Context) string {
 	v, _ := ctx.Value(requestIDKey).(string)
 	return v
+}
+
+func providerFromMeta(meta gateway.ResultMeta) string {
+	for i := len(meta.Attempts) - 1; i >= 0; i-- {
+		if meta.Attempts[i].Status == "success" {
+			return meta.Attempts[i].Provider
+		}
+	}
+	if len(meta.Attempts) > 0 {
+		return meta.Attempts[len(meta.Attempts)-1].Provider
+	}
+	return ""
 }
 
 type budgetHold struct {

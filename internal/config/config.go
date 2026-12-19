@@ -23,6 +23,7 @@ type Config struct {
 	Routes    map[string]RouteConfig    `yaml:"routes"`
 	Pricing   []PricingConfig           `yaml:"pricing"`
 	Budgets   BudgetsConfig             `yaml:"budgets"`
+	Telemetry TelemetryConfig           `yaml:"telemetry"`
 	Logging   LoggingConfig             `yaml:"logging"`
 }
 
@@ -113,6 +114,17 @@ type LoggingConfig struct {
 	Level string `yaml:"level"`
 }
 
+type TelemetryConfig struct {
+	OTEL OTELConfig `yaml:"otel"`
+}
+
+type OTELConfig struct {
+	Enabled     bool   `yaml:"enabled"`
+	Endpoint    string `yaml:"endpoint"`
+	Insecure    bool   `yaml:"insecure"`
+	ServiceName string `yaml:"service_name"`
+}
+
 func Default() Config {
 	return Config{
 		Server: ServerConfig{
@@ -175,6 +187,14 @@ func applyDefaults(cfg *Config) {
 	}
 	if cfg.Logging.Level == "" {
 		cfg.Logging.Level = d.Logging.Level
+	}
+	cfg.Telemetry.OTEL.Endpoint = strings.TrimSpace(cfg.Telemetry.OTEL.Endpoint)
+	cfg.Telemetry.OTEL.ServiceName = strings.TrimSpace(cfg.Telemetry.OTEL.ServiceName)
+	if cfg.Telemetry.OTEL.ServiceName == "" {
+		cfg.Telemetry.OTEL.ServiceName = "ai-gateway"
+	}
+	if cfg.Telemetry.OTEL.Enabled && cfg.Telemetry.OTEL.Endpoint == "" {
+		cfg.Telemetry.OTEL.Endpoint = "localhost:4318"
 	}
 	cfg.Access.AllowedModels = normalizeStringList(cfg.Access.AllowedModels)
 	cfg.Access.BlockedModels = normalizeStringList(cfg.Access.BlockedModels)
@@ -356,6 +376,20 @@ func (c Config) Validate() error {
 	}
 	if c.Budgets.Enabled && c.Budgets.GlobalLimitMinorUnits == 0 && len(c.Budgets.ProjectLimitsMinorUnits) == 0 {
 		errs = append(errs, "budgets.enabled is true but no budget limits are configured")
+	}
+	if c.Telemetry.OTEL.Enabled {
+		ep := strings.TrimSpace(c.Telemetry.OTEL.Endpoint)
+		if ep == "" {
+			errs = append(errs, "telemetry.otel.endpoint is required when telemetry.otel.enabled is true")
+		} else if strings.Contains(ep, "://") {
+			u, err := url.Parse(ep)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.TrimSpace(u.Host) == "" {
+				errs = append(errs, "telemetry.otel.endpoint must be host:port or http(s) URL")
+			}
+		} else if _, _, err := net.SplitHostPort(ep); err != nil {
+			// allow host without port? otlptracehttp expects endpoint; be strict.
+			errs = append(errs, "telemetry.otel.endpoint must be host:port or http(s) URL")
+		}
 	}
 	if len(errs) > 0 {
 		return errors.New("config validation failed: " + strings.Join(errs, "; "))
