@@ -27,9 +27,11 @@ Branch: `main`
 - Redis limiter wired (config/runtime) with Redis integration test previously passed in env-gated run (see prior notes).
 - Multi-instance Postgres budget verification previously passed in env-gated run (see prior notes).
 - Dashboard: replaced scaffold with a real React + TypeScript + Vite + Tailwind admin UI (login, health, usage summary, projects create/list, keys create/rotate/revoke, credentials create/rotate/revoke, usage records, trace lookup, audit logs). Built assets embedded.
+- Dashboard auth hardening: API errors with 401 trigger local session clear and login prompt; admin session/admin token accepted for usage/trace reads when auth is enabled (regression test added).
 - Frontend unit tests: `apps/dashboard/src/utils.test.ts` (bun test) passing.
 - Browser E2E smoke: `scripts/dashboard-e2e.sh` passing with real Chrome headless.
-- CI updated: Go fmt/vet/test + race job with Postgres/Redis services; dashboard job runs bun install, unit test, build.
+- Browser E2E interactive: `scripts/dashboard-e2e-interactive.sh` + `scripts/dashboard-e2e-interactive.mjs` (Playwright-core + system Chrome) passes against real local gateway; covers login, project create, key create, chat usage generation, key revoke, usage/trace/audit rendering.
+- CI updated: Go fmt/vet/test + race job with Postgres/Redis services; dashboard job runs bun install, unit test, build, smoke E2E, interactive E2E.
 - Metrics hardening: `/metrics` requires admin token/session when admin token is configured; remains available on localhost-only standalone setups when no admin token is configured (documented tradeoff).
 - Observability artifacts added: `deploy/observability/prometheus.yml`, `deploy/observability/grafana-dashboard.json` (basic starter dashboard).
 - Release automation added: `.goreleaser.yaml` and `.github/workflows/release.yml` (GoReleaser + SBOM via syft + provenance attestation action). Not executed in this environment.
@@ -44,7 +46,7 @@ Branch: `main`
 - Browser E2E is smoke-level (Chrome dump-dom). No Playwright suite with interactive flows yet.
 - Security hardening still needs a full audit pass (redaction review, SSRF/DNS rebinding edge cases, request limits, timeout defaults, CORS, headers, dependency audit).
 - CI workflow has not executed on GitHub Actions from this environment.
-- Docker/Northflank: Dockerfile exists; production compose/profile and Northflank template need validation.
+- Docker/Northflank: Dockerfile builds and container starts (`docker build` verified locally; health check OK). Fixed .dockerignore excluding embedded dashboard dist; added container config (`configs/config.container.yaml`) binding 0.0.0.0 with `/app/data` volume path; compose uses container config. Northflank prep doc exists (not deployed).
 - Docs site (Astro Starlight) and marketing site (Astro + Tailwind) not built.
 - SEO/AEO/GEO/CTR work not implemented.
 - Framework examples are minimal snippets only (no smoke-tested harness).
