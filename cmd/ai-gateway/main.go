@@ -114,6 +114,17 @@ func (a *credentialManagerAdapter) Revoke(ctx context.Context, id string) error 
 	return a.m.Revoke(ctx, id)
 }
 
+func (a *credentialManagerAdapter) ResolveProviderCredential(ctx context.Context, projectID, providerName string) (string, bool, error) {
+	secret, err := a.m.Resolve(ctx, projectID, providerName)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return secret, true, nil
+}
+
 func runInit(args []string) {
 	fs := flag.NewFlagSet("init", flag.ExitOnError)
 	cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
@@ -211,6 +222,7 @@ func runStart(args []string) {
 	var settleBudgetDB func(context.Context, string, int64) error
 	var releaseBudgetDB func(context.Context, string) error
 	var credAdmin server.CredentialAdmin
+	var credResolver gateway.CredentialResolver
 	if cfg.Storage.Driver == "sqlite" {
 		store, err := sqlite.Open(cfg.Storage.DSN)
 		if err != nil {
@@ -220,7 +232,9 @@ func runStart(args []string) {
 		defer func() { _ = store.Close() }()
 		log.Info("sqlite storage ready", "dsn", cfg.Storage.DSN)
 		if keyring != nil {
-			credAdmin = &credentialManagerAdapter{m: credentials.NewManager(store, keyring)}
+			adapter := &credentialManagerAdapter{m: credentials.NewManager(store, keyring)}
+			credAdmin = adapter
+			credResolver = adapter
 		}
 		recordUsage = func(ctx context.Context, r server.UsageRecord) error {
 			return store.RecordUsage(ctx, sqlite.UsageRecord{
@@ -393,7 +407,9 @@ func runStart(args []string) {
 		defer func() { _ = store.Close() }()
 		log.Info("postgres storage ready")
 		if keyring != nil {
-			credAdmin = &credentialManagerAdapter{m: credentials.NewManager(store, keyring)}
+			adapter := &credentialManagerAdapter{m: credentials.NewManager(store, keyring)}
+			credAdmin = adapter
+			credResolver = adapter
 		}
 		recordUsage = func(ctx context.Context, r server.UsageRecord) error {
 			return store.RecordUsage(ctx, postgres.UsageRecord{RequestID: r.RequestID, ProjectID: r.ProjectID, Provider: r.Provider, Model: r.Model, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens, TotalTokens: r.TotalTokens, CostMinorUnits: r.CostMinorUnits, CostKnown: r.CostKnown, Currency: r.Currency, Outcome: r.Outcome, Simulated: r.Simulated})
@@ -538,6 +554,9 @@ func runStart(args []string) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gateway init error: %v\n", err)
 		os.Exit(1)
+	}
+	if credResolver != nil {
+		gw.SetCredentialResolver(credResolver)
 	}
 
 	srv := server.New(gw, log, server.Options{

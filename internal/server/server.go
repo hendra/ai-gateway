@@ -444,7 +444,8 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusPaymentRequired, "budget_exceeded", err.Error())
 		return
 	}
-	resp, meta, err := s.gateway.ChatCompletion(r.Context(), chatReq)
+	projectID, _ := r.Context().Value(authProjectIDKey).(string)
+	resp, meta, err := s.gateway.ChatCompletion(r.Context(), projectID, chatReq)
 	if err != nil {
 		s.releaseBudget(hold)
 		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")
@@ -465,7 +466,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request, req provid
 		writeAPIError(w, http.StatusPaymentRequired, "budget_exceeded", err.Error())
 		return
 	}
-	ch, meta, err := s.gateway.ChatCompletionStream(r.Context(), req)
+	projectID, _ := r.Context().Value(authProjectIDKey).(string)
+	ch, meta, err := s.gateway.ChatCompletionStream(r.Context(), projectID, req)
 	if err != nil {
 		s.releaseBudget(hold)
 		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")
@@ -651,7 +653,8 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusPaymentRequired, "budget_exceeded", err.Error())
 		return
 	}
-	resp, meta, err := s.gateway.Embeddings(r.Context(), req)
+	projectID, _ := r.Context().Value(authProjectIDKey).(string)
+	resp, meta, err := s.gateway.Embeddings(r.Context(), projectID, req)
 	if err != nil {
 		s.releaseBudget(hold)
 		s.recordTraceBestEffort(r.Context(), requestIDFromContext(r.Context()), req.Model, meta, "error", "")

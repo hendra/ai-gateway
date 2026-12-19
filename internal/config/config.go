@@ -53,8 +53,9 @@ type AdminConfig struct {
 }
 
 type SecurityConfig struct {
-	MasterKey        string `yaml:"master_key"`
-	MasterKeyVersion string `yaml:"master_key_version"`
+	MasterKey                      string `yaml:"master_key"`
+	MasterKeyVersion               string `yaml:"master_key_version"`
+	AllowGlobalProviderCredentials *bool  `yaml:"allow_global_provider_credentials"`
 }
 
 type AccessConfig struct {
@@ -169,6 +170,11 @@ func applyDefaults(cfg *Config) {
 	cfg.Security.MasterKeyVersion = strings.TrimSpace(cfg.Security.MasterKeyVersion)
 	if cfg.Security.MasterKeyVersion == "" {
 		cfg.Security.MasterKeyVersion = "v1"
+	}
+
+	if cfg.Security.AllowGlobalProviderCredentials == nil {
+		v := true
+		cfg.Security.AllowGlobalProviderCredentials = &v
 	}
 	for i := range cfg.Pricing {
 		cfg.Pricing[i].Provider = strings.TrimSpace(cfg.Pricing[i].Provider)

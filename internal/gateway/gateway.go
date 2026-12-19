@@ -32,21 +32,32 @@ type ResultMeta struct {
 	Attempts []Attempt
 }
 
+type CredentialResolver interface {
+	ResolveProviderCredential(ctx context.Context, projectID, providerName string) (string, bool, error)
+}
+
 type Service struct {
-	cfg       config.Config
-	router    *routing.Router
-	providers map[string]providers.Provider
-	breakers  map[string]*resilience.CircuitBreaker
-	pricing   *pricing.Registry
+	cfg                    config.Config
+	router                 *routing.Router
+	providers              map[string]providers.Provider
+	breakers               map[string]*resilience.CircuitBreaker
+	pricing                *pricing.Registry
+	credentialResolver     CredentialResolver
+	allowGlobalCredentials bool
 }
 
 func New(cfg config.Config) (*Service, error) {
+	allowGlobal := true
+	if cfg.Security.AllowGlobalProviderCredentials != nil {
+		allowGlobal = *cfg.Security.AllowGlobalProviderCredentials
+	}
 	svc := &Service{
-		cfg:       cfg,
-		router:    routing.New(cfg.Routes),
-		providers: map[string]providers.Provider{},
-		breakers:  map[string]*resilience.CircuitBreaker{},
-		pricing:   pricing.New(),
+		cfg:                    cfg,
+		router:                 routing.New(cfg.Routes),
+		providers:              map[string]providers.Provider{},
+		breakers:               map[string]*resilience.CircuitBreaker{},
+		pricing:                pricing.New(),
+		allowGlobalCredentials: allowGlobal,
 	}
 	for _, p := range cfg.Pricing {
 		svc.pricing.Set(pricing.ModelPrice{
@@ -82,7 +93,58 @@ func New(cfg config.Config) (*Service, error) {
 	return svc, nil
 }
 
-func (s *Service) ChatCompletion(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, ResultMeta, error) {
+func (s *Service) SetCredentialResolver(r CredentialResolver) { s.credentialResolver = r }
+
+func (s *Service) providerForRequest(ctx context.Context, providerName, projectID string) (providers.Provider, error) {
+	p, ok := s.cfg.Providers[providerName]
+	if !ok {
+		return nil, fmt.Errorf("provider %q is not configured", providerName)
+	}
+	if s.credentialResolver != nil && strings.TrimSpace(projectID) != "" {
+		secret, found, err := s.credentialResolver.ResolveProviderCredential(ctx, projectID, providerName)
+		if err != nil {
+			return nil, fmt.Errorf("provider credential resolution failed for %q", providerName)
+		}
+		if found {
+			return s.buildProvider(providerName, p, secret)
+		}
+		if !s.allowGlobalCredentials {
+			return nil, fmt.Errorf("no project credential configured for provider %q", providerName)
+		}
+	}
+	if !s.allowGlobalCredentials && strings.TrimSpace(projectID) != "" && s.credentialResolver != nil {
+		return nil, fmt.Errorf("no project credential configured for provider %q", providerName)
+	}
+	prov, ok := s.providers[providerName]
+	if !ok {
+		return nil, fmt.Errorf("provider %q is not available", providerName)
+	}
+	return prov, nil
+}
+
+func (s *Service) buildProvider(name string, p config.ProviderConfig, apiKey string) (providers.Provider, error) {
+	switch p.Type {
+	case "mock":
+		model := p.Model
+		if model == "" {
+			model = "mock-model"
+		}
+		latency := time.Duration(p.LatencyMS) * time.Millisecond
+		return mock.NewWithScenario(name, model, p.Scenario, latency), nil
+	case "openai", "compatible":
+		return openai.New(name, p.BaseURL, apiKey), nil
+	case "anthropic":
+		return anthropic.New(name, p.BaseURL, apiKey), nil
+	case "gemini":
+		return gemini.New(name, p.BaseURL, apiKey), nil
+	case "ollama":
+		return ollama.New(name, p.BaseURL), nil
+	default:
+		return nil, fmt.Errorf("provider %q has unsupported type %q", name, p.Type)
+	}
+}
+
+func (s *Service) ChatCompletion(ctx context.Context, projectID string, req providers.ChatRequest) (providers.ChatResponse, ResultMeta, error) {
 	resolutions, err := s.router.ResolveAll(req.Model)
 	if err != nil {
 		return providers.ChatResponse{}, ResultMeta{}, err
@@ -90,21 +152,20 @@ func (s *Service) ChatCompletion(ctx context.Context, req providers.ChatRequest)
 	meta := ResultMeta{Route: resolutions[0].Route}
 	var lastErr error
 	for _, res := range resolutions {
-		prov, ok := s.providers[res.Provider]
-		if !ok {
-			lastErr = fmt.Errorf("provider %q is not available", res.Provider)
-			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: lastErr.Error()})
-			continue
-		}
 		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
 			lastErr = fmt.Errorf("provider %q circuit breaker open", res.Provider)
 			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})
 			continue
 		}
+		prov, err := s.providerForRequest(ctx, res.Provider, projectID)
+		if err != nil {
+			lastErr = err
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: err.Error()})
+			continue
+		}
 		r := req
 		r.Model = res.Model
 		var resp providers.ChatResponse
-		var err error
 		maxAttempts := 2
 		for attempt := 1; attempt <= maxAttempts; attempt++ {
 			resp, err = prov.ChatCompletion(ctx, r)
@@ -142,7 +203,7 @@ func (s *Service) ChatCompletion(ctx context.Context, req providers.ChatRequest)
 	return providers.ChatResponse{}, meta, lastErr
 }
 
-func (s *Service) ChatCompletionStream(ctx context.Context, req providers.ChatRequest) (<-chan providers.StreamEvent, ResultMeta, error) {
+func (s *Service) ChatCompletionStream(ctx context.Context, projectID string, req providers.ChatRequest) (<-chan providers.StreamEvent, ResultMeta, error) {
 	resolutions, err := s.router.ResolveAll(req.Model)
 	if err != nil {
 		return nil, ResultMeta{}, err
@@ -150,15 +211,15 @@ func (s *Service) ChatCompletionStream(ctx context.Context, req providers.ChatRe
 	meta := ResultMeta{Route: resolutions[0].Route}
 	var lastErr error
 	for _, res := range resolutions {
-		prov, ok := s.providers[res.Provider]
-		if !ok {
-			lastErr = fmt.Errorf("provider %q is not available", res.Provider)
-			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: lastErr.Error()})
-			continue
-		}
 		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
 			lastErr = fmt.Errorf("provider %q circuit breaker open", res.Provider)
 			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})
+			continue
+		}
+		prov, err := s.providerForRequest(ctx, res.Provider, projectID)
+		if err != nil {
+			lastErr = err
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: err.Error()})
 			continue
 		}
 		r := req
@@ -186,7 +247,7 @@ func (s *Service) ChatCompletionStream(ctx context.Context, req providers.ChatRe
 	return nil, meta, lastErr
 }
 
-func (s *Service) Embeddings(ctx context.Context, req providers.EmbeddingRequest) (providers.EmbeddingResponse, ResultMeta, error) {
+func (s *Service) Embeddings(ctx context.Context, projectID string, req providers.EmbeddingRequest) (providers.EmbeddingResponse, ResultMeta, error) {
 	resolutions, err := s.router.ResolveAll(req.Model)
 	if err != nil {
 		return providers.EmbeddingResponse{}, ResultMeta{}, err
@@ -194,15 +255,15 @@ func (s *Service) Embeddings(ctx context.Context, req providers.EmbeddingRequest
 	meta := ResultMeta{Route: resolutions[0].Route}
 	var lastErr error
 	for _, res := range resolutions {
-		prov, ok := s.providers[res.Provider]
-		if !ok {
-			lastErr = fmt.Errorf("provider %q is not available", res.Provider)
-			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: lastErr.Error()})
-			continue
-		}
 		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
 			lastErr = fmt.Errorf("provider %q circuit breaker open", res.Provider)
 			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})
+			continue
+		}
+		prov, err := s.providerForRequest(ctx, res.Provider, projectID)
+		if err != nil {
+			lastErr = err
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: err.Error()})
 			continue
 		}
 		r := req
