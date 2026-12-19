@@ -1,0 +1,19 @@
+---
+title: AI Gateway
+description: Open-source, self-hostable AI gateway with one OpenAI-compatible API.
+---
+
+AI Gateway is an open-source, self-hostable gateway that exposes one OpenAI-compatible API in front of multiple LLM providers.
+
+## What it does
+
+- OpenAI-compatible chat completions, embeddings, and models endpoints.
+- Routing with fallback, retries, and circuit breaking.
+- Project-scoped API keys, encrypted provider credentials, and admin controls.
+- Usage records, traces, budgets, and rate limits.
+- Embedded admin dashboard.
+
+## Modes
+
+- **Standalone**: single binary, SQLite, in-memory limits/cache, no external dependencies.
+- **Distributed**: PostgreSQL + Redis for multi-instance deployments.

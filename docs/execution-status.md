@@ -47,8 +47,9 @@ Branch: `main`
 - Security hardening still needs a full audit pass (redaction review, SSRF/DNS rebinding edge cases, request limits, timeout defaults, CORS, headers, dependency audit).
 - CI workflow has not executed on GitHub Actions from this environment.
 - Docker/Northflank: Dockerfile builds and container starts (`docker build` verified locally; health check OK). Fixed .dockerignore excluding embedded dashboard dist; added container config (`configs/config.container.yaml`) binding 0.0.0.0 with `/app/data` volume path; compose uses container config. Northflank prep doc exists (not deployed).
-- Docs site (Astro Starlight) and marketing site (Astro + Tailwind) not built.
-- SEO/AEO/GEO/CTR work not implemented.
+- Docs site (Astro Starlight) minimal real build passes (`apps/docs`, bun run build). Content covers overview/getting started/config/API/security/deployment.
+- Marketing site (Astro + Tailwind) minimal real build passes (`apps/marketing`, bun run build). Includes basic SEO meta/OG/canonical copy (no em dashes).
+- SEO/AEO/GEO/CTR: basic metadata/canonical/structured copy started; needs deeper keyword/CTR/AEO/GEO pass and verification.
 - Framework examples are minimal snippets only (no smoke-tested harness).
 - GoReleaser/release workflow not dry-run verified here (goreleaser not installed).
 - Multi-platform build/SBOM/provenance not executed locally; only config/workflow added.
