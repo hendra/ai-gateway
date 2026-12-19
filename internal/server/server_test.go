@@ -756,3 +756,77 @@ func TestAdminProjectAndKeyCRUD(t *testing.T) {
 		t.Fatalf("secret leaked in list: %s", w.Body.String())
 	}
 }
+
+func TestModelAllowlistBlocksDisallowedModel(t *testing.T) {
+	cfg := config.Default()
+	cfg.Access.AllowedModels = []string{"default"}
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, ModelAllowed: cfg.ModelAllowed})
+	body := `{"model":"other","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "model is not allowed") {
+		t.Fatalf("body=%s", w.Body.String())
+	}
+}
+
+func TestAdminRotateKey(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	var rotatedOld string
+	var created APIKeyCreate
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AdminToken: "admin-secret",
+		RotateAPIKey: func(_ context.Context, oldID string, c APIKeyCreate) (APIKeyInfo, error) {
+			rotatedOld = oldID
+			created = c
+			if oldID != "k_old" {
+				return APIKeyInfo{}, context.DeadlineExceeded
+			}
+			return APIKeyInfo{ID: c.ID, ProjectID: "p1", Name: "main", Prefix: c.Prefix, ExpiresAt: c.ExpiresAt}, nil
+		},
+		RecordAuditLog: func(context.Context, AuditEvent) error { return nil },
+	})
+
+	body := `{"ttl_hours":24}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/admin/keys/k_old/rotate", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer admin-secret")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if rotatedOld != "k_old" {
+		t.Fatalf("rotatedOld=%q", rotatedOld)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp["rotated_from"] != "k_old" || resp["project_id"] != "p1" || resp["name"] != "main" {
+		t.Fatalf("resp=%v", resp)
+	}
+	secret, _ := resp["key"].(string)
+	if !strings.HasPrefix(secret, "aigw_") {
+		t.Fatalf("expected secret key, got %v", resp["key"])
+	}
+	if created.KeyHash == "" || created.Prefix == "" {
+		t.Fatalf("create callback not populated: %+v", created)
+	}
+	if resp["expires_at"] == "" {
+		t.Fatalf("expected expires_at: %v", resp)
+	}
+}

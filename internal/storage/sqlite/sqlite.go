@@ -247,6 +247,56 @@ func (s *Store) RevokeAPIKey(ctx context.Context, id string) error {
 	return nil
 }
 
+func (s *Store) GetAPIKeyByID(ctx context.Context, id string) (APIKey, error) {
+	var k APIKey
+	err := s.DB.QueryRowContext(ctx, `SELECT id,project_id,name,prefix,key_hash,created_at,COALESCE(revoked_at,''),COALESCE(expires_at,'') FROM api_keys WHERE id=?`, id).
+		Scan(&k.ID, &k.ProjectID, &k.Name, &k.Prefix, &k.KeyHash, &k.CreatedAt, &k.RevokedAt, &k.ExpiresAt)
+	return k, err
+}
+
+func (s *Store) RotateAPIKey(ctx context.Context, oldID string, newKey APIKey) (APIKey, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return APIKey{}, fmt.Errorf("begin rotate: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var old APIKey
+	err = tx.QueryRowContext(ctx, `SELECT id,project_id,name,prefix,key_hash,created_at,COALESCE(revoked_at,''),COALESCE(expires_at,'') FROM api_keys WHERE id=?`, oldID).
+		Scan(&old.ID, &old.ProjectID, &old.Name, &old.Prefix, &old.KeyHash, &old.CreatedAt, &old.RevokedAt, &old.ExpiresAt)
+	if err != nil {
+		return APIKey{}, err
+	}
+	if old.RevokedAt != "" {
+		return APIKey{}, fmt.Errorf("api key already revoked")
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE api_keys SET revoked_at=datetime('now') WHERE id=? AND revoked_at IS NULL`, oldID)
+	if err != nil {
+		return APIKey{}, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return APIKey{}, fmt.Errorf("api key not found or already revoked")
+	}
+	if newKey.ProjectID == "" {
+		newKey.ProjectID = old.ProjectID
+	}
+	if newKey.Name == "" {
+		newKey.Name = old.Name
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO api_keys(id,project_id,name,prefix,key_hash,expires_at) VALUES(?,?,?,?,?,?)`, newKey.ID, newKey.ProjectID, newKey.Name, newKey.Prefix, newKey.KeyHash, nullIfEmpty(newKey.ExpiresAt)); err != nil {
+		return APIKey{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return APIKey{}, err
+	}
+	newKey.ProjectID = old.ProjectID
+	if newKey.Name == "" {
+		newKey.Name = old.Name
+	}
+	return newKey, nil
+}
+
 func (s *Store) ListAPIKeys(ctx context.Context) ([]APIKey, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,project_id,name,prefix,key_hash,created_at,COALESCE(revoked_at,''),COALESCE(expires_at,'') FROM api_keys ORDER BY created_at DESC`)
 	if err != nil {

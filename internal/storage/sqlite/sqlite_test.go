@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -191,5 +192,49 @@ func TestBudgetReconcileReservations(t *testing.T) {
 	}
 	if st.ReservedMinorUnits != 40 {
 		t.Fatalf("state=%+v", st)
+	}
+}
+
+func TestRotateAPIKeyRevokesOldAndCreatesNew(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx := t.Context()
+	if err := s.CreateProject(ctx, "p1", "p1"); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if err := s.CreateAPIKey(ctx, APIKey{ID: "k_old", ProjectID: "p1", Name: "main", Prefix: "pref_old", KeyHash: "hash_old"}); err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	nk, err := s.RotateAPIKey(ctx, "k_old", APIKey{ID: "k_new", Prefix: "pref_new", KeyHash: "hash_new", ExpiresAt: "2099-01-01 00:00:00"})
+	if err != nil {
+		t.Fatalf("RotateAPIKey: %v", err)
+	}
+	if nk.ProjectID != "p1" || nk.Name != "main" || nk.ID != "k_new" {
+		t.Fatalf("unexpected new key: %+v", nk)
+	}
+	old, err := s.GetAPIKeyByID(ctx, "k_old")
+	if err != nil {
+		t.Fatalf("GetAPIKeyByID old: %v", err)
+	}
+	if strings.TrimSpace(old.RevokedAt) == "" {
+		t.Fatalf("expected old key revoked, got %+v", old)
+	}
+	got, err := s.LookupAPIKey(ctx, "hash_new")
+	if err != nil {
+		t.Fatalf("LookupAPIKey new: %v", err)
+	}
+	if got.ID != "k_new" || got.RevokedAt != "" {
+		t.Fatalf("new key not active: %+v", got)
+	}
+	if _, err := s.LookupAPIKey(ctx, "hash_old"); err != nil {
+		t.Fatalf("LookupAPIKey old hash should still exist row: %v", err)
+	}
+	// rotating revoked key should fail
+	if _, err := s.RotateAPIKey(ctx, "k_old", APIKey{ID: "k_new2", Prefix: "p", KeyHash: "hash_new2"}); err == nil {
+		t.Fatal("expected error rotating revoked key")
 	}
 }

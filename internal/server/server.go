@@ -142,6 +142,7 @@ type Server struct {
 	createProject    func(context.Context, string, string) error
 	listAPIKeysAdmin func(context.Context) ([]APIKeyInfo, error)
 	createAPIKey     func(context.Context, APIKeyCreate) error
+	rotateAPIKey     func(context.Context, string, APIKeyCreate) (APIKeyInfo, error)
 	revokeAPIKey     func(context.Context, string) error
 	recordAuditLog   func(context.Context, AuditEvent) error
 	listAuditLogs    func(context.Context, int) ([]AuditLogInfo, error)
@@ -152,6 +153,7 @@ type Server struct {
 	authEnabled      bool
 	apiKeys          map[string]struct{}
 	adminToken       string
+	modelAllowed     func(string) bool
 	budgets          *budget.Tracker
 	budgetReserve    int64
 	metrics          metrics
@@ -171,6 +173,7 @@ type Options struct {
 	CreateProject                 func(context.Context, string, string) error
 	ListAPIKeysAdmin              func(context.Context) ([]APIKeyInfo, error)
 	CreateAPIKey                  func(context.Context, APIKeyCreate) error
+	RotateAPIKey                  func(context.Context, string, APIKeyCreate) (APIKeyInfo, error)
 	RevokeAPIKey                  func(context.Context, string) error
 	RecordAuditLog                func(context.Context, AuditEvent) error
 	ListAuditLogs                 func(context.Context, int) ([]AuditLogInfo, error)
@@ -181,6 +184,7 @@ type Options struct {
 	AuthEnabled                   bool
 	APIKeys                       []string
 	AdminToken                    string
+	ModelAllowed                  func(string) bool
 	BudgetEnabled                 bool
 	BudgetReserveMinorUnits       int64
 	BudgetGlobalLimitMinorUnits   int64
@@ -195,7 +199,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, reserveBudgetDB: opts.ReserveBudgetDB, settleBudgetDB: opts.SettleBudgetDB, releaseBudgetDB: opts.ReleaseBudgetDB, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken)}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, rotateAPIKey: opts.RotateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, reserveBudgetDB: opts.ReserveBudgetDB, settleBudgetDB: opts.SettleBudgetDB, releaseBudgetDB: opts.ReleaseBudgetDB, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken), modelAllowed: opts.ModelAllowed}
 	if opts.BudgetEnabled {
 		bt := budget.New()
 		// Global scope always exists when budgets are enabled; limit 0 means unlimited.
@@ -227,6 +231,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 	mux.HandleFunc("POST /v1/admin/projects", s.handleAdminCreateProject)
 	mux.HandleFunc("GET /v1/admin/keys", s.handleAdminListKeys)
 	mux.HandleFunc("POST /v1/admin/keys", s.handleAdminCreateKey)
+	mux.HandleFunc("POST /v1/admin/keys/{id}/rotate", s.handleAdminRotateKey)
 	mux.HandleFunc("POST /v1/admin/keys/{id}/revoke", s.handleAdminRevokeKey)
 	mux.HandleFunc("GET /v1/admin/audit-logs", s.handleAdminListAuditLogs)
 	if dist, err := fs.Sub(dashboard.Dist, "dist"); err == nil {
@@ -307,6 +312,10 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Model) == "" {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "model is required")
+		return
+	}
+	if s.modelAllowed != nil && !s.modelAllowed(req.Model) {
+		writeAPIError(w, http.StatusForbidden, "access_denied", "model is not allowed")
 		return
 	}
 	if len(req.Messages) == 0 {
@@ -535,6 +544,10 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Model) == "" {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "model is required")
+		return
+	}
+	if s.modelAllowed != nil && !s.modelAllowed(req.Model) {
+		writeAPIError(w, http.StatusForbidden, "access_denied", "model is not allowed")
 		return
 	}
 	if req.Input == nil {
@@ -1038,6 +1051,47 @@ func (s *Server) handleAdminCreateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r.Context(), "api_key.create", "api_key", id, req.ProjectID, map[string]any{"name": req.Name, "prefix": prefix, "expires_at": expiresAt})
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "project_id": req.ProjectID, "name": req.Name, "prefix": prefix, "expires_at": expiresAt, "key": secret})
+}
+
+func (s *Server) handleAdminRotateKey(w http.ResponseWriter, r *http.Request) {
+	if s.rotateAPIKey == nil {
+		writeAPIError(w, http.StatusNotImplemented, "not_implemented", "key rotation not configured")
+		return
+	}
+	oldID := strings.TrimSpace(r.PathValue("id"))
+	if oldID == "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "id is required")
+		return
+	}
+	var req struct {
+		TTLHours int `json:"ttl_hours"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req) // optional body
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to generate key")
+		return
+	}
+	secret := "aigw_" + hex.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(secret))
+	hash := hex.EncodeToString(sum[:])
+	newID := "key_" + hex.EncodeToString(raw[:8])
+	prefix := secret[:12]
+	expiresAt := ""
+	if req.TTLHours > 0 {
+		expiresAt = time.Now().UTC().Add(time.Duration(req.TTLHours) * time.Hour).Format("2006-01-02 15:04:05")
+	}
+	info, err := s.rotateAPIKey(r.Context(), oldID, APIKeyCreate{ID: newID, Prefix: prefix, KeyHash: hash, ExpiresAt: expiresAt})
+	if err != nil {
+		status := http.StatusNotFound
+		if strings.Contains(err.Error(), "revoked") {
+			status = http.StatusConflict
+		}
+		writeAPIError(w, status, "not_found", "api key not found or already revoked")
+		return
+	}
+	s.audit(r.Context(), "api_key.rotate", "api_key", newID, info.ProjectID, map[string]any{"rotated_from": oldID, "prefix": prefix, "expires_at": expiresAt})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": newID, "project_id": info.ProjectID, "name": info.Name, "prefix": prefix, "expires_at": expiresAt, "key": secret, "rotated_from": oldID})
 }
 
 func (s *Server) handleAdminRevokeKey(w http.ResponseWriter, r *http.Request) {

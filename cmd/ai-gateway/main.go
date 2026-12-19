@@ -68,6 +68,7 @@ Commands:
   config export   Export config with secrets redacted
   keys create     Create a virtual API key (stored in SQLite)
   keys list       List virtual API keys
+  keys rotate     Rotate a virtual API key (new secret, old key revoked)
   keys revoke     Revoke a virtual API key
   doctor          Run basic environment/config checks
   version         Print version
@@ -148,6 +149,7 @@ func runStart(args []string) {
 	var createProject func(context.Context, string, string) error
 	var listAPIKeysAdmin func(context.Context) ([]server.APIKeyInfo, error)
 	var createAPIKey func(context.Context, server.APIKeyCreate) error
+	var rotateAPIKey func(context.Context, string, server.APIKeyCreate) (server.APIKeyInfo, error)
 	var revokeAPIKey func(context.Context, string) error
 	var recordAuditLog func(context.Context, server.AuditEvent) error
 	var listAuditLogs func(context.Context, int) ([]server.AuditLogInfo, error)
@@ -251,6 +253,13 @@ func runStart(args []string) {
 		createAPIKey = func(ctx context.Context, k server.APIKeyCreate) error {
 			return store.CreateAPIKey(ctx, sqlite.APIKey{ID: k.ID, ProjectID: k.ProjectID, Name: k.Name, Prefix: k.Prefix, KeyHash: k.KeyHash, ExpiresAt: k.ExpiresAt})
 		}
+		rotateAPIKey = func(ctx context.Context, oldID string, k server.APIKeyCreate) (server.APIKeyInfo, error) {
+			nk, err := store.RotateAPIKey(ctx, oldID, sqlite.APIKey{ID: k.ID, ProjectID: k.ProjectID, Name: k.Name, Prefix: k.Prefix, KeyHash: k.KeyHash, ExpiresAt: k.ExpiresAt})
+			if err != nil {
+				return server.APIKeyInfo{}, err
+			}
+			return server.APIKeyInfo{ID: nk.ID, ProjectID: nk.ProjectID, Name: nk.Name, Prefix: nk.Prefix, CreatedAt: nk.CreatedAt, RevokedAt: nk.RevokedAt, ExpiresAt: nk.ExpiresAt}, nil
+		}
 		revokeAPIKey = func(ctx context.Context, id string) error { return store.RevokeAPIKey(ctx, id) }
 		recordAuditLog = func(ctx context.Context, e server.AuditEvent) error {
 			return store.RecordAuditLog(ctx, sqlite.AuditLog{ID: fmt.Sprintf("aud_%d", time.Now().UnixNano()), ActorType: e.ActorType, ActorID: e.ActorID, Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, ProjectID: e.ProjectID, Metadata: e.MetadataJSON})
@@ -339,6 +348,7 @@ func runStart(args []string) {
 		CreateProject:                 createProject,
 		ListAPIKeysAdmin:              listAPIKeysAdmin,
 		CreateAPIKey:                  createAPIKey,
+		RotateAPIKey:                  rotateAPIKey,
 		RevokeAPIKey:                  revokeAPIKey,
 		RecordAuditLog:                recordAuditLog,
 		ListAuditLogs:                 listAuditLogs,
@@ -349,6 +359,7 @@ func runStart(args []string) {
 		AuthEnabled:                   cfg.Auth.Enabled,
 		APIKeys:                       cfg.Auth.APIKeys,
 		AdminToken:                    cfg.Admin.Token,
+		ModelAllowed:                  cfg.ModelAllowed,
 		BudgetEnabled:                 cfg.Budgets.Enabled,
 		BudgetReserveMinorUnits:       cfg.Budgets.ReservePerRequestMinorUnit,
 		BudgetGlobalLimitMinorUnits:   cfg.Budgets.GlobalLimitMinorUnits,
@@ -635,6 +646,55 @@ func runKeys(args []string) {
 			os.Exit(1)
 		}
 		fmt.Println("revoked:", *id)
+	case "rotate":
+		fs := flag.NewFlagSet("keys rotate", flag.ExitOnError)
+		cfgPath := fs.String("config", "ai-gateway.yaml", "Path to config file")
+		id := fs.String("id", "", "Existing key ID to rotate")
+		ttlHours := fs.Int("ttl-hours", 0, "Optional key TTL in hours (0 = no expiry)")
+		_ = fs.Parse(args[1:])
+		if strings.TrimSpace(*id) == "" {
+			fmt.Fprintln(os.Stderr, "--id is required")
+			os.Exit(2)
+		}
+		cfg, err := config.Load(*cfgPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "config error: %v\n", err)
+			os.Exit(1)
+		}
+		store, err := sqlite.Open(cfg.Storage.DSN)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+			os.Exit(1)
+		}
+		defer func() { _ = store.Close() }()
+		raw := make([]byte, 24)
+		if _, err := rand.Read(raw); err != nil {
+			fmt.Fprintf(os.Stderr, "generate key: %v\n", err)
+			os.Exit(1)
+		}
+		secret := "aigw_" + hex.EncodeToString(raw)
+		sum := sha256.Sum256([]byte(secret))
+		hash := hex.EncodeToString(sum[:])
+		newID := "key_" + hex.EncodeToString(raw[:8])
+		prefix := secret[:12]
+		expiresAt := ""
+		if *ttlHours > 0 {
+			expiresAt = time.Now().UTC().Add(time.Duration(*ttlHours) * time.Hour).Format("2006-01-02 15:04:05")
+		}
+		nk, err := store.RotateAPIKey(context.Background(), *id, sqlite.APIKey{ID: newID, Prefix: prefix, KeyHash: hash, ExpiresAt: expiresAt})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "rotate key: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("API key rotated (show once):")
+		fmt.Println("old_id:", *id)
+		fmt.Println("id:", nk.ID)
+		fmt.Println("project:", nk.ProjectID)
+		fmt.Println("name:", nk.Name)
+		if expiresAt != "" {
+			fmt.Println("expires_at:", expiresAt)
+		}
+		fmt.Println("key:", secret)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown keys command: %s\n", args[0])
 		os.Exit(2)

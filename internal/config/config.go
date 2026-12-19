@@ -17,6 +17,7 @@ type Config struct {
 	Storage   StorageConfig             `yaml:"storage"`
 	Auth      AuthConfig                `yaml:"auth"`
 	Admin     AdminConfig               `yaml:"admin"`
+	Access    AccessConfig              `yaml:"access"`
 	Providers map[string]ProviderConfig `yaml:"providers"`
 	Routes    map[string]RouteConfig    `yaml:"routes"`
 	Pricing   []PricingConfig           `yaml:"pricing"`
@@ -48,6 +49,11 @@ type AuthConfig struct {
 
 type AdminConfig struct {
 	Token string `yaml:"token"`
+}
+
+type AccessConfig struct {
+	AllowedModels []string `yaml:"allowed_models"`
+	BlockedModels []string `yaml:"blocked_models"`
 }
 
 type ServerConfig struct {
@@ -151,6 +157,8 @@ func applyDefaults(cfg *Config) {
 	if cfg.Logging.Level == "" {
 		cfg.Logging.Level = d.Logging.Level
 	}
+	cfg.Access.AllowedModels = normalizeStringList(cfg.Access.AllowedModels)
+	cfg.Access.BlockedModels = normalizeStringList(cfg.Access.BlockedModels)
 	for i := range cfg.Pricing {
 		cfg.Pricing[i].Provider = strings.TrimSpace(cfg.Pricing[i].Provider)
 		cfg.Pricing[i].Model = strings.TrimSpace(cfg.Pricing[i].Model)
@@ -304,6 +312,48 @@ func (c Config) Validate() error {
 
 func (c Config) ListenAddr() string {
 	return fmt.Sprintf("%s:%d", c.Server.Host, c.Server.Port)
+}
+
+func normalizeStringList(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	seen := map[string]struct{}{}
+	for _, v := range in {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		k := strings.ToLower(v)
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
+func (c Config) ModelAllowed(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		return false
+	}
+	for _, b := range c.Access.BlockedModels {
+		if strings.ToLower(b) == m {
+			return false
+		}
+	}
+	if len(c.Access.AllowedModels) == 0 {
+		return true
+	}
+	for _, a := range c.Access.AllowedModels {
+		if strings.ToLower(a) == m {
+			return true
+		}
+	}
+	return false
 }
 
 func validateProviderBaseURL(providerType, raw string) error {

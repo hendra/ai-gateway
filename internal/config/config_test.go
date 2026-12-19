@@ -168,3 +168,62 @@ func TestValidateAllowsOllamaLoopback(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestModelAllowedDefaultsAllowAll(t *testing.T) {
+	cfg := Default()
+	if !cfg.ModelAllowed("default") {
+		t.Fatal("expected model to be allowed by default")
+	}
+}
+
+func TestModelAllowedBlockedWins(t *testing.T) {
+	cfg := Default()
+	cfg.Access.AllowedModels = []string{"default"}
+	cfg.Access.BlockedModels = []string{"default"}
+	if cfg.ModelAllowed("default") {
+		t.Fatal("blocked model should be denied")
+	}
+}
+
+func TestModelAllowedAllowlist(t *testing.T) {
+	cfg := Default()
+	cfg.Access.AllowedModels = []string{"gpt-4o-mini"}
+	if cfg.ModelAllowed("default") {
+		t.Fatal("unlisted model should be denied when allowlist is set")
+	}
+	if !cfg.ModelAllowed("GPT-4O-MINI") {
+		t.Fatal("allowlist match should be case-insensitive")
+	}
+}
+
+func TestLoadNormalizesAccessLists(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	content := `providers:
+  mock:
+    type: mock
+    model: mock-model
+routes:
+  default:
+    strategy: priority
+    targets:
+      - provider: mock
+        model: mock-model
+access:
+  allowed_models: [" default ", "DEFAULT", "gpt-4o-mini"]
+  blocked_models: [" bad "]
+`
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(cfg.Access.AllowedModels) != 2 {
+		t.Fatalf("expected deduped allowlist, got %#v", cfg.Access.AllowedModels)
+	}
+	if len(cfg.Access.BlockedModels) != 1 || cfg.Access.BlockedModels[0] != "bad" {
+		t.Fatalf("unexpected blocked list: %#v", cfg.Access.BlockedModels)
+	}
+}
