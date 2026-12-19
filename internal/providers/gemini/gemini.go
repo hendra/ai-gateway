@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/ai-gateway/ai-gateway/internal/netguard"
 	"github.com/ai-gateway/ai-gateway/internal/providers"
 )
 
@@ -27,7 +29,12 @@ func New(name, baseURL, apiKey string) *Provider {
 	if baseURL == "" {
 		baseURL = "https://generativelanguage.googleapis.com/v1beta"
 	}
-	return &Provider{name: name, baseURL: baseURL, apiKey: apiKey, client: &http.Client{}}
+	allowLoopback := false
+	if u, err := url.Parse(baseURL); err == nil {
+		h := strings.ToLower(u.Hostname())
+		if h == "localhost" || h == "127.0.0.1" || h == "::1" { allowLoopback = true }
+	}
+	return &Provider{name: name, baseURL: baseURL, apiKey: apiKey, client: &http.Client{Transport: netguard.NewTransport(netguard.Options{AllowLoopback: allowLoopback}), CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func (p *Provider) Name() string { return p.name }
