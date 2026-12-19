@@ -671,40 +671,88 @@ func TestAdminProjectAndKeyCRUD(t *testing.T) {
 	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
 		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
 		AdminToken: "admin-secret",
-		CreateProject: func(_ context.Context, id, name string) error { projects[id] = ProjectInfo{ID: id, Name: name}; return nil },
-		ListProjects:  func(_ context.Context) ([]ProjectInfo, error) { out := []ProjectInfo{}; for _, p := range projects { out = append(out, p) }; return out, nil },
-		CreateAPIKey: func(_ context.Context, k APIKeyCreate) error { keys[k.ID] = APIKeyInfo{ID: k.ID, ProjectID: k.ProjectID, Name: k.Name, Prefix: k.Prefix, ExpiresAt: k.ExpiresAt}; return nil },
-		ListAPIKeysAdmin: func(_ context.Context) ([]APIKeyInfo, error) { out := []APIKeyInfo{}; for _, k := range keys { out = append(out, k) }; return out, nil },
-		RevokeAPIKey: func(_ context.Context, id string) error { k, ok := keys[id]; if !ok { return context.DeadlineExceeded }; k.RevokedAt = "now"; keys[id] = k; return nil },
+		CreateProject: func(_ context.Context, id, name string) error {
+			projects[id] = ProjectInfo{ID: id, Name: name}
+			return nil
+		},
+		ListProjects: func(_ context.Context) ([]ProjectInfo, error) {
+			out := []ProjectInfo{}
+			for _, p := range projects {
+				out = append(out, p)
+			}
+			return out, nil
+		},
+		CreateAPIKey: func(_ context.Context, k APIKeyCreate) error {
+			keys[k.ID] = APIKeyInfo{ID: k.ID, ProjectID: k.ProjectID, Name: k.Name, Prefix: k.Prefix, ExpiresAt: k.ExpiresAt}
+			return nil
+		},
+		ListAPIKeysAdmin: func(_ context.Context) ([]APIKeyInfo, error) {
+			out := []APIKeyInfo{}
+			for _, k := range keys {
+				out = append(out, k)
+			}
+			return out, nil
+		},
+		RevokeAPIKey: func(_ context.Context, id string) error {
+			k, ok := keys[id]
+			if !ok {
+				return context.DeadlineExceeded
+			}
+			k.RevokedAt = "now"
+			keys[id] = k
+			return nil
+		},
 	})
 
 	// no admin token
 	req := httptest.NewRequest(http.MethodPost, "/v1/admin/projects", strings.NewReader(`{"id":"p1","name":"P1"}`))
-	w := httptest.NewRecorder(); srv.Handler().ServeHTTP(w, req)
-	if w.Code != http.StatusUnauthorized { t.Fatalf("status=%d body=%s", w.Code, w.Body.String()) }
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
 
 	// create project
 	req = httptest.NewRequest(http.MethodPost, "/v1/admin/projects", strings.NewReader(`{"id":"p1","name":"P1"}`))
 	req.Header.Set("Authorization", "Bearer admin-secret")
-	w = httptest.NewRecorder(); srv.Handler().ServeHTTP(w, req)
-	if w.Code != http.StatusCreated { t.Fatalf("status=%d body=%s", w.Code, w.Body.String()) }
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
 
 	// create key
 	req = httptest.NewRequest(http.MethodPost, "/v1/admin/keys", strings.NewReader(`{"project_id":"p1","name":"k1","ttl_hours":1}`))
 	req.Header.Set("Authorization", "Bearer admin-secret")
-	w = httptest.NewRecorder(); srv.Handler().ServeHTTP(w, req)
-	if w.Code != http.StatusCreated { t.Fatalf("status=%d body=%s", w.Code, w.Body.String()) }
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
 	var created map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil { t.Fatalf("unmarshal: %v", err) }
-	if created["key"] == "" || created["id"] == "" { t.Fatalf("missing key/id: %v", created) }
-	if created["expires_at"] == "" { t.Fatalf("expected expires_at: %v", created) }
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if created["key"] == "" || created["id"] == "" {
+		t.Fatalf("missing key/id: %v", created)
+	}
+	if created["expires_at"] == "" {
+		t.Fatalf("expected expires_at: %v", created)
+	}
 
 	secret := created["key"].(string)
 	// list keys
 	req = httptest.NewRequest(http.MethodGet, "/v1/admin/keys", nil)
 	req.Header.Set("Authorization", "Bearer admin-secret")
-	w = httptest.NewRecorder(); srv.Handler().ServeHTTP(w, req)
-	if w.Code != http.StatusOK { t.Fatalf("status=%d body=%s", w.Code, w.Body.String()) }
-	if !strings.Contains(w.Body.String(), `"prefix"`) { t.Fatalf("body=%s", w.Body.String()) }
-	if strings.Contains(w.Body.String(), secret) { t.Fatalf("secret leaked in list: %s", w.Body.String()) }
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"prefix"`) {
+		t.Fatalf("body=%s", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), secret) {
+		t.Fatalf("secret leaked in list: %s", w.Body.String())
+	}
 }

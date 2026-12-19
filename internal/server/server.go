@@ -116,6 +116,18 @@ type AuditEvent struct {
 	MetadataJSON string
 }
 
+type AuditLogInfo struct {
+	ID         string `json:"id"`
+	ActorType  string `json:"actor_type"`
+	ActorID    string `json:"actor_id"`
+	Action     string `json:"action"`
+	TargetType string `json:"target_type"`
+	TargetID   string `json:"target_id"`
+	ProjectID  string `json:"project_id"`
+	Metadata   string `json:"metadata_json"`
+	CreatedAt  string `json:"created_at"`
+}
+
 type Server struct {
 	gateway          *gateway.Service
 	log              *slog.Logger
@@ -132,6 +144,7 @@ type Server struct {
 	createAPIKey     func(context.Context, APIKeyCreate) error
 	revokeAPIKey     func(context.Context, string) error
 	recordAuditLog   func(context.Context, AuditEvent) error
+	listAuditLogs    func(context.Context, int) ([]AuditLogInfo, error)
 	rateLimiter      *rateLimiter
 	authEnabled      bool
 	apiKeys          map[string]struct{}
@@ -157,6 +170,7 @@ type Options struct {
 	CreateAPIKey                  func(context.Context, APIKeyCreate) error
 	RevokeAPIKey                  func(context.Context, string) error
 	RecordAuditLog                func(context.Context, AuditEvent) error
+	ListAuditLogs                 func(context.Context, int) ([]AuditLogInfo, error)
 	RateLimitRPM                  int
 	AuthEnabled                   bool
 	APIKeys                       []string
@@ -175,7 +189,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken)}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken)}
 	if opts.BudgetEnabled {
 		bt := budget.New()
 		// Global scope always exists when budgets are enabled; limit 0 means unlimited.
@@ -988,6 +1002,18 @@ func (s *Server) handleAdminRevokeKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminListAuditLogs(w http.ResponseWriter, r *http.Request) {
-	// optional: list from store if wired via generic callback later; not wired yet
-	writeAPIError(w, http.StatusNotImplemented, "not_implemented", "audit log listing not configured")
+	if s.listAuditLogs == nil {
+		writeAPIError(w, http.StatusNotImplemented, "not_implemented", "audit log listing not configured")
+		return
+	}
+	limit := 100
+	if v := strings.TrimSpace(r.URL.Query().Get("limit")); v != "" {
+		fmt.Sscanf(v, "%d", &limit)
+	}
+	items, err := s.listAuditLogs(r.Context(), limit)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to list audit logs")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": items})
 }

@@ -150,6 +150,7 @@ func runStart(args []string) {
 	var createAPIKey func(context.Context, server.APIKeyCreate) error
 	var revokeAPIKey func(context.Context, string) error
 	var recordAuditLog func(context.Context, server.AuditEvent) error
+	var listAuditLogs func(context.Context, int) ([]server.AuditLogInfo, error)
 	if cfg.Storage.Driver == "sqlite" {
 		store, err := sqlite.Open(cfg.Storage.DSN)
 		if err != nil {
@@ -251,6 +252,17 @@ func runStart(args []string) {
 		recordAuditLog = func(ctx context.Context, e server.AuditEvent) error {
 			return store.RecordAuditLog(ctx, sqlite.AuditLog{ID: fmt.Sprintf("aud_%d", time.Now().UnixNano()), ActorType: e.ActorType, ActorID: e.ActorID, Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, ProjectID: e.ProjectID, Metadata: e.MetadataJSON})
 		}
+		listAuditLogs = func(ctx context.Context, limit int) ([]server.AuditLogInfo, error) {
+			items, err := store.ListAuditLogs(ctx, limit)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]server.AuditLogInfo, 0, len(items))
+			for _, a := range items {
+				out = append(out, server.AuditLogInfo{ID: a.ID, ActorType: a.ActorType, ActorID: a.ActorID, Action: a.Action, TargetType: a.TargetType, TargetID: a.TargetID, ProjectID: a.ProjectID, Metadata: a.Metadata, CreatedAt: a.CreatedAt})
+			}
+			return out, nil
+		}
 	}
 
 	gw, err := gateway.New(cfg)
@@ -275,6 +287,7 @@ func runStart(args []string) {
 		CreateAPIKey:                  createAPIKey,
 		RevokeAPIKey:                  revokeAPIKey,
 		RecordAuditLog:                recordAuditLog,
+		ListAuditLogs:                 listAuditLogs,
 		RateLimitRPM:                  cfg.Server.RateLimitRPM,
 		AuthEnabled:                   cfg.Auth.Enabled,
 		APIKeys:                       cfg.Auth.APIKeys,
