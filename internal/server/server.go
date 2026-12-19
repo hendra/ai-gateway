@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ai-gateway/ai-gateway/apps/dashboard"
@@ -153,6 +154,7 @@ type Server struct {
 	authEnabled      bool
 	apiKeys          map[string]struct{}
 	adminToken       string
+	adminSessions    *adminSessions
 	modelAllowed     func(string) bool
 	budgets          *budget.Tracker
 	budgetReserve    int64
@@ -191,6 +193,70 @@ type Options struct {
 	BudgetProjectLimitsMinorUnits map[string]int64
 }
 
+type adminSessions struct {
+	mu    sync.Mutex
+	items map[string]time.Time
+	ttl   time.Duration
+}
+
+func newAdminSessions(ttl time.Duration) *adminSessions {
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	return &adminSessions{items: map[string]time.Time{}, ttl: ttl}
+}
+
+func (s *adminSessions) create() (string, time.Time, error) {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return "", time.Time{}, err
+	}
+	tok := "agsess_" + hex.EncodeToString(b)
+	exp := time.Now().UTC().Add(s.ttl)
+	s.mu.Lock()
+	s.items[tok] = exp
+	s.pruneLocked(time.Now().UTC())
+	s.mu.Unlock()
+	return tok, exp, nil
+}
+
+func (s *adminSessions) valid(tok string) bool {
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return false
+	}
+	now := time.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exp, ok := s.items[tok]
+	if !ok {
+		return false
+	}
+	if !now.Before(exp) {
+		delete(s.items, tok)
+		return false
+	}
+	return true
+}
+
+func (s *adminSessions) revoke(tok string) {
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.items, tok)
+	s.mu.Unlock()
+}
+
+func (s *adminSessions) pruneLocked(now time.Time) {
+	for k, exp := range s.items {
+		if !now.Before(exp) {
+			delete(s.items, k)
+		}
+	}
+}
+
 func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 	keyMap := map[string]struct{}{}
 	for _, k := range opts.APIKeys {
@@ -199,7 +265,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, rotateAPIKey: opts.RotateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, reserveBudgetDB: opts.ReserveBudgetDB, settleBudgetDB: opts.SettleBudgetDB, releaseBudgetDB: opts.ReleaseBudgetDB, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken), modelAllowed: opts.ModelAllowed}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, rotateAPIKey: opts.RotateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, reserveBudgetDB: opts.ReserveBudgetDB, settleBudgetDB: opts.SettleBudgetDB, releaseBudgetDB: opts.ReleaseBudgetDB, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken), adminSessions: newAdminSessions(24 * time.Hour), modelAllowed: opts.ModelAllowed}
 	if opts.BudgetEnabled {
 		bt := budget.New()
 		// Global scope always exists when budgets are enabled; limit 0 means unlimited.
@@ -227,6 +293,8 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 	mux.HandleFunc("GET /v1/usage/export", s.handleUsageExport)
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
+	mux.HandleFunc("POST /v1/admin/login", s.handleAdminLogin)
+	mux.HandleFunc("POST /v1/admin/logout", s.handleAdminLogout)
 	mux.HandleFunc("GET /v1/admin/projects", s.handleAdminListProjects)
 	mux.HandleFunc("POST /v1/admin/projects", s.handleAdminCreateProject)
 	mux.HandleFunc("GET /v1/admin/keys", s.handleAdminListKeys)
@@ -754,16 +822,24 @@ func (s *Server) setRouteHeaders(w http.ResponseWriter, meta gateway.ResultMeta)
 
 func (s *Server) withAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Admin endpoints require admin token when configured.
+		// Admin endpoints require admin token or valid admin session when configured.
 		if strings.HasPrefix(r.URL.Path, "/v1/admin/") {
+			if r.URL.Path == "/v1/admin/login" {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if s.adminToken == "" {
 				writeAPIError(w, http.StatusUnauthorized, "authentication_error", "admin token not configured")
 				return
 			}
 			auth := r.Header.Get("Authorization")
 			const prefix = "Bearer "
-			if !strings.HasPrefix(auth, prefix) || strings.TrimSpace(strings.TrimPrefix(auth, prefix)) != s.adminToken {
-				writeAPIError(w, http.StatusUnauthorized, "authentication_error", "invalid admin token")
+			tok := ""
+			if strings.HasPrefix(auth, prefix) {
+				tok = strings.TrimSpace(strings.TrimPrefix(auth, prefix))
+			}
+			if tok == "" || (tok != s.adminToken && (s.adminSessions == nil || !s.adminSessions.valid(tok))) {
+				writeAPIError(w, http.StatusUnauthorized, "authentication_error", "invalid admin credentials")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -952,6 +1028,45 @@ func (s *Server) audit(ctx context.Context, action, targetType, targetID, projec
 		ProjectID:    projectID,
 		MetadataJSON: string(b),
 	})
+}
+
+func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
+	if s.adminToken == "" {
+		writeAPIError(w, http.StatusUnauthorized, "authentication_error", "admin token not configured")
+		return
+	}
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "invalid JSON body")
+		return
+	}
+	if strings.TrimSpace(req.Token) == "" || req.Token != s.adminToken {
+		writeAPIError(w, http.StatusUnauthorized, "authentication_error", "invalid admin token")
+		return
+	}
+	tok, exp, err := s.adminSessions.create()
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to create session")
+		return
+	}
+	s.audit(r.Context(), "admin.login", "admin_session", "session", "", map[string]any{"expires_at": exp.UTC().Format(time.RFC3339)})
+	writeJSON(w, http.StatusOK, map[string]any{"session_token": tok, "expires_at": exp.UTC().Format(time.RFC3339), "token_type": "Bearer"})
+}
+
+func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
+	auth := r.Header.Get("Authorization")
+	const prefix = "Bearer "
+	tok := ""
+	if strings.HasPrefix(auth, prefix) {
+		tok = strings.TrimSpace(strings.TrimPrefix(auth, prefix))
+	}
+	if tok != "" && s.adminSessions != nil && tok != s.adminToken {
+		s.adminSessions.revoke(tok)
+	}
+	s.audit(r.Context(), "admin.logout", "admin_session", "session", "", map[string]any{})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleAdminListProjects(w http.ResponseWriter, r *http.Request) {

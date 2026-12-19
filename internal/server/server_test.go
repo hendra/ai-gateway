@@ -830,3 +830,69 @@ func TestAdminRotateKey(t *testing.T) {
 		t.Fatalf("expected expires_at: %v", resp)
 	}
 }
+
+func TestAdminLoginSession(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AdminToken: "admin-secret",
+		ListProjects: func(context.Context) ([]ProjectInfo, error) {
+			return []ProjectInfo{{ID: "p1", Name: "P1"}}, nil
+		},
+	})
+
+	// bad login
+	bad := httptest.NewRequest(http.MethodPost, "/v1/admin/login", strings.NewReader(`{"token":"wrong"}`))
+	bw := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(bw, bad)
+	if bw.Code != http.StatusUnauthorized {
+		t.Fatalf("bad login status=%d body=%s", bw.Code, bw.Body.String())
+	}
+
+	// good login
+	login := httptest.NewRequest(http.MethodPost, "/v1/admin/login", strings.NewReader(`{"token":"admin-secret"}`))
+	lw := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lw, login)
+	if lw.Code != http.StatusOK {
+		t.Fatalf("login status=%d body=%s", lw.Code, lw.Body.String())
+	}
+	var loginResp map[string]any
+	if err := json.Unmarshal(lw.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	tok, _ := loginResp["session_token"].(string)
+	if !strings.HasPrefix(tok, "agsess_") {
+		t.Fatalf("session token=%v", loginResp["session_token"])
+	}
+
+	// session works for admin endpoint
+	req := httptest.NewRequest(http.MethodGet, "/v1/admin/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("projects status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// logout
+	logout := httptest.NewRequest(http.MethodPost, "/v1/admin/logout", nil)
+	logout.Header.Set("Authorization", "Bearer "+tok)
+	lo := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lo, logout)
+	if lo.Code != http.StatusOK {
+		t.Fatalf("logout status=%d body=%s", lo.Code, lo.Body.String())
+	}
+
+	// session no longer works
+	req2 := httptest.NewRequest(http.MethodGet, "/v1/admin/projects", nil)
+	req2.Header.Set("Authorization", "Bearer "+tok)
+	w2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w2, req2)
+	if w2.Code != http.StatusUnauthorized {
+		t.Fatalf("after logout status=%d body=%s", w2.Code, w2.Body.String())
+	}
+}
