@@ -393,3 +393,119 @@ func (s *Store) ListUsageRecords(ctx context.Context, projectID string, limit in
 	}
 	return out, rows.Err()
 }
+
+type BudgetState struct {
+	Scope             string `json:"scope"`
+	LimitMinorUnits   int64  `json:"limit_minor_units"`
+	SpentMinorUnits   int64  `json:"spent_minor_units"`
+	ReservedMinorUnits int64 `json:"reserved_minor_units"`
+}
+
+func (s *Store) UpsertBudgetLimit(ctx context.Context, scope string, limit int64) error {
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO budget_limits(scope, limit_minor_units, updated_at) VALUES(?, ?, datetime('now'))
+		ON CONFLICT(scope) DO UPDATE SET limit_minor_units=excluded.limit_minor_units, updated_at=datetime('now')`, scope, limit)
+	return err
+}
+
+func (s *Store) GetBudgetState(ctx context.Context, scope string) (BudgetState, error) {
+	var st BudgetState
+	st.Scope = scope
+	_ = s.DB.QueryRowContext(ctx, `SELECT limit_minor_units FROM budget_limits WHERE scope=?`, scope).Scan(&st.LimitMinorUnits)
+	err := s.DB.QueryRowContext(ctx, `SELECT spent_minor_units, reserved_minor_units FROM budget_spend WHERE scope=?`, scope).Scan(&st.SpentMinorUnits, &st.ReservedMinorUnits)
+	if err == sql.ErrNoRows {
+		return st, nil
+	}
+	return st, err
+}
+
+func (s *Store) ReserveBudget(ctx context.Context, reservationID, scope string, amount int64) error {
+	if amount < 0 {
+		return fmt.Errorf("invalid amount")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var limit int64
+	_ = tx.QueryRowContext(ctx, `SELECT limit_minor_units FROM budget_limits WHERE scope=?`, scope).Scan(&limit)
+	var spent, reserved int64
+	err = tx.QueryRowContext(ctx, `SELECT spent_minor_units, reserved_minor_units FROM budget_spend WHERE scope=?`, scope).Scan(&spent, &reserved)
+	if err == sql.ErrNoRows {
+		_, err = tx.ExecContext(ctx, `INSERT INTO budget_spend(scope, spent_minor_units, reserved_minor_units) VALUES(?,?,?)`, scope, 0, 0)
+		if err != nil {
+			return err
+		}
+		spent, reserved = 0, 0
+	} else if err != nil {
+		return err
+	}
+	if limit > 0 && spent+reserved+amount > limit {
+		return fmt.Errorf("budget exceeded")
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO budget_reservations(id, scope, amount_minor_units, status) VALUES(?,?,?, 'reserved')`, reservationID, scope, amount); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE budget_spend SET reserved_minor_units = reserved_minor_units + ?, updated_at=datetime('now') WHERE scope=?`, amount, scope); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) SettleBudget(ctx context.Context, reservationID string, actual int64) error {
+	if actual < 0 {
+		return fmt.Errorf("invalid amount")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var scope, status string
+	var amount int64
+	err = tx.QueryRowContext(ctx, `SELECT scope, status, amount_minor_units FROM budget_reservations WHERE id=?`, reservationID).Scan(&scope, &status, &amount)
+	if err != nil {
+		return err
+	}
+	if status == "settled" {
+		return nil // idempotent
+	}
+	if status != "reserved" {
+		return fmt.Errorf("reservation not active")
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE budget_reservations SET status='settled', actual_minor_units=?, settled_at=datetime('now') WHERE id=?`, actual, reservationID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE budget_spend SET reserved_minor_units = CASE WHEN reserved_minor_units >= ? THEN reserved_minor_units - ? ELSE 0 END, spent_minor_units = spent_minor_units + ?, updated_at=datetime('now') WHERE scope=?`, amount, amount, actual, scope); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ReleaseBudget(ctx context.Context, reservationID string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var scope, status string
+	var amount int64
+	err = tx.QueryRowContext(ctx, `SELECT scope, status, amount_minor_units FROM budget_reservations WHERE id=?`, reservationID).Scan(&scope, &status, &amount)
+	if err != nil {
+		return err
+	}
+	if status == "released" || status == "settled" {
+		return nil
+	}
+	if status != "reserved" {
+		return fmt.Errorf("reservation not active")
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE budget_reservations SET status='released', settled_at=datetime('now') WHERE id=?`, reservationID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE budget_spend SET reserved_minor_units = CASE WHEN reserved_minor_units >= ? THEN reserved_minor_units - ? ELSE 0 END, updated_at=datetime('now') WHERE scope=?`, amount, amount, scope); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
