@@ -1,4 +1,4 @@
-.PHONY: dev build test test-race lint fmt vet run clean
+.PHONY: dev build test test-race lint fmt vet run clean dashboard-install dashboard-test dashboard-build dashboard-e2e
 
 BINARY := ai-gateway
 CMD := ./cmd/ai-gateway
@@ -29,3 +29,15 @@ vet:
 
 clean:
 	rm -rf bin/ dist/ coverage.txt coverage.html
+
+dashboard-install:
+	cd apps/dashboard && bun install
+
+dashboard-test:
+	cd apps/dashboard && bun test src/utils.test.ts
+
+dashboard-build:
+	cd apps/dashboard && bun run build
+
+dashboard-e2e:
+	bash scripts/dashboard-e2e.sh

@@ -1,89 +1,81 @@
 # Execution Status
 
-Last updated: 2026-12-19 (session)
+Last updated: 2026-12-19 (autonomous continuation)
 Branch: `main`
-HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commits; verify with `git log --oneline -5`
 
-## Verification baseline (last run)
+## Verification baseline (last run this session)
 
-- Environment: `/usr/local/go/bin/go` `go1.27.5 linux/386`; host cgo headers broken for 32-bit, so verification uses `CGO_ENABLED=0`.
-- `CGO_ENABLED=0 /usr/local/go/bin/go fmt ./...` ok
-- `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` clean
-- `CGO_ENABLED=0 /usr/local/go/bin/go test ./...` ok
-- Runtime smoke previously verified: init/start, `/healthz`, chat JSON, SSE stream.
+- Environment: `/usr/local/go/bin/go` `go1.27.5 linux/386`; host amd64. Use `CGO_ENABLED=0` for Go builds/tests on this host.
+- Node v24.18.0, npm 12.2.1, bun 1.4.4, docker 29.10.2, docker compose v5.8.1, google-chrome available.
+- `CGO_ENABLED=0 /usr/local/go/bin/go fmt ./...` run (clean after formatting changes).
+- `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` passed.
+- `CGO_ENABLED=0 /usr/local/go/bin/go test ./...` passed.
+- `bun test src/utils.test.ts` in `apps/dashboard`: 3 pass, 0 fail.
+- `npm run build` in `apps/dashboard`: passed (Vite production build).
+- `bash scripts/dashboard-e2e.sh`: passed (real Chrome headless DOM smoke; verified "AI Gateway" and "Admin login" rendered at `/dashboard/`).
+- `bash scripts/benchmark.sh` microbenchmark: passed (`BenchmarkResolve-8` ~178 ns/op, 144 B/op, 3 allocs/op, linux/386).
+- Local mock HTTP smoke benchmark (script/manual): 200 requests, 807 ms elapsed, ~4 ms avg on this machine (mock provider, local loopback). Not a production performance claim.
 
-## Completed / verified (current)
+## Completed / verified (cumulative)
 
-- Phase 0 docs: AGENTS.md, architecture, competitive analysis, threat model, roadmap, implementation plan, release checklist, ADR-0001..0005.
-- Phase 1 foundation: Go CLI (`init/start/version/config validate/config export/doctor`), YAML config+env+validation, OpenAI-compatible API (`/v1/chat/completions` JSON+SSE, `/v1/embeddings`, `/v1/models`), `/healthz`, `/readyz`, mock provider, OpenAI-compatible upstream adapter, SQLite init+migrations, Docker dev workflow, README.
-- Phase 2 partial: route resolution (priority/round_robin/weighted), fallback on retryable errors, bounded retry+backoff for chat, retry classification, in-memory per-provider circuit breaker, explainability headers.
-- Simulator partial: mock scenarios (`success/rate_limited/server_error/timeout/interrupted_stream`) + latency.
-- Phase 3 partial: static bearer auth for `/v1/*`, global in-memory RPM rate limit, best-effort usage recording to SQLite, trace persistence + `GET /v1/traces/{id}`, `GET /v1/usage/summary`, basic Prometheus `/metrics`, SQLite virtual API key create/list/revoke CLI.
+- Phase 0 docs/planning artifacts present.
+- Phase 1 foundation: CLI, config loading/validation, OpenAI-compatible chat/embeddings/models, health/ready, mock provider, SQLite migrations, Docker dev workflow.
+- Phase 2 partial: routing/fallback/retry/circuit breaker basics, explainability headers/traces.
+- Phase 3 partial: static+DB API key auth, project attribution, usage/trace persistence, pricing/cost estimation, budgets (reserve/settle basics), admin auth/session, project/key/credential admin APIs, audit logs.
+- Authz/isolation hardening: usage summary/export/trace reads scoped; global static keys denied for project-scoped reads; project/model/provider policy checks; cross-project negative tests present.
+- Credentials: AES-256-GCM encrypted storage, rotation/revoke, no plaintext return; resolution scoped by project.
+- Redis limiter wired (config/runtime) with Redis integration test previously passed in env-gated run (see prior notes).
+- Multi-instance Postgres budget verification previously passed in env-gated run (see prior notes).
+- Dashboard: replaced scaffold with a real React + TypeScript + Vite + Tailwind admin UI (login, health, usage summary, projects create/list, keys create/rotate/revoke, credentials create/rotate/revoke, usage records, trace lookup, audit logs). Built assets embedded.
+- Frontend unit tests: `apps/dashboard/src/utils.test.ts` (bun test) passing.
+- Browser E2E smoke: `scripts/dashboard-e2e.sh` passing with real Chrome headless.
+- CI updated: Go fmt/vet/test + race job with Postgres/Redis services; dashboard job runs bun install, unit test, build.
+- Metrics hardening: `/metrics` requires admin token/session when admin token is configured; remains available on localhost-only standalone setups when no admin token is configured (documented tradeoff).
+- Observability artifacts added: `deploy/observability/prometheus.yml`, `deploy/observability/grafana-dashboard.json` (basic starter dashboard).
+- Release automation added: `.goreleaser.yaml` and `.github/workflows/release.yml` (GoReleaser + SBOM via syft + provenance attestation action). Not executed in this environment.
+- Deployment prep: `deploy/northflank/README.md`.
+- Examples: `examples/python-openai-sdk.py`, `examples/node-openai-sdk.mjs`, `examples/curl.sh`.
+- Benchmarks: `scripts/benchmark.sh` and existing routing microbenchmark; actual local results recorded above.
 
-## Implemented but needs hardening
+## Implemented but needs hardening / incomplete
 
-- OpenAI adapter: basic; needs better timeout/usage/error normalization and contract tests.
-- Routing: no health-aware/latency/cost/capability-aware selection yet; trace persisted but not rich.
-- Auth: static config keys + SQLite-hashed key lookup supported at runtime (revoked keys rejected); full project/key lifecycle API and admin sessions still pending.
-- Usage: non-stream best-effort only; no project/key attribution from auth, no pricing/budgets/reservations.
-- Rate limit: global in-memory RPM only; no per-project/key/provider/token/concurrency limits.
-- Metrics: basic counters only.
-
-## Not implemented (major)
-
-- Full admin auth/sessions, project CRUD API, key lifecycle API, encrypted provider creds, project isolation enforcement.
-- Budget reserve/settle/reconcile, pricing registry, usage export.
-- Anthropic/Gemini/Ollama adapters; capability matrix; contract tests.
-- Rich request inspector data model/API.
-- Embedded React dashboard.
-- Config plan/apply/diff/rollback/atomic activation/version history.
-- Postgres/Redis distributed mode, multi-instance tests.
-- OTel, Grafana, docs site, marketing site, framework examples, benchmarks, CI/release.
+- OpenTelemetry SDK/exporter integration is not fully implemented (metrics endpoint + Prometheus/Grafana artifacts exist; OTEL traces/export config/runtime wiring still pending).
+- Dashboard is functional but not fully production-polished (no frontend routing library, limited error states, no pagination, no role management UI, no config editor UI, no E2E browser flow beyond smoke).
+- Browser E2E is smoke-level (Chrome dump-dom). No Playwright suite with interactive flows yet.
+- Security hardening still needs a full audit pass (redaction review, SSRF/DNS rebinding edge cases, request limits, timeout defaults, CORS, headers, dependency audit).
+- CI workflow has not executed on GitHub Actions from this environment.
+- Docker/Northflank: Dockerfile exists; production compose/profile and Northflank template need validation.
+- Docs site (Astro Starlight) and marketing site (Astro + Tailwind) not built.
+- SEO/AEO/GEO/CTR work not implemented.
+- Framework examples are minimal snippets only (no smoke-tested harness).
+- GoReleaser/release workflow not dry-run verified here (goreleaser not installed).
+- Multi-platform build/SBOM/provenance not executed locally; only config/workflow added.
+- Final security/spec-compliance audit not completed.
 
 ## Known blockers / environment limits
 
-- System Go is `linux/386` with broken cgo headers; use `CGO_ENABLED=0` for builds/tests.
-- No Node/npm toolchain observed for frontend work yet.
-- No external provider credentials; live provider tests must remain opt-in.
-- No external deployment/publish authorization.
+- Local Go is linux/386 with broken cgo; use `CGO_ENABLED=0` for normal tests and docker/amd64 for race-sensitive confidence when needed.
+- No GitHub Actions execution from this environment.
+- No goreleaser binary installed locally.
+- No external provider credentials / no Northflank provisioning credentials.
+- No Playwright browser package installed; browser smoke used system Chrome.
 
-## Next tasks (in order)
+## Remaining mandatory work (actionable)
 
-1. [done] Use SQLite-stored API keys for inference auth (hash lookup, revoked check), keep static config keys as fallback; add tests.
-2. [done] Add project attribution to usage/trace records from authenticated key; enforce basic trace project scoping.
-3. [done] Add usage export endpoint (`/v1/usage/export` CSV/JSON) and usage list filters (project_id, limit).
-4. [done] Pricing registry wired into config (`pricing`), gateway cost estimation, and usage recording. Cost is decimal-safe minor units; unknown price recorded as `cost_known=false` with zero amount (never treated as known zero). Usage summary/export include cost-known fields.
-5. [done] Budget config + in-memory reservation/settle basics added (`internal/budget`, server enforcement, config validation). Unknown-cost settles conservatively at reserved amount. Concurrency test included.
-6. [done] Anthropic/Gemini/Ollama adapters added with mock contract tests; wired into gateway config types. Minimal mapping (chat + basic stream; embeddings unsupported for Anthropic/Gemini).
-7. [done] Config plan/diff/apply/rollback CLI basics added (`internal/configmgr`, CLI subcommands). Atomic file replace + local history.
-8. [done] Dashboard scaffold added (`apps/dashboard` source + embedded dist placeholder) and `/dashboard/` route served by gateway.
-9. [partial] Postgres/Redis mode implementations partially completed. Shared storage contract tests cover SQLite+real Postgres (docker). Redis limiter exists and is wired into runtime; Redis integration test passes against docker redis:7-alpine. Multi-instance Postgres budget verification still pending.
-10. [partial] Basic CI workflow added (`.github/workflows/ci.yml`) and a small Go benchmark added. Docs/marketing site, release automation, SBOM/provenance, OTel/Grafana, and full benchmarks remain.
+1. Full OpenTelemetry integration (traces/metrics export), metric naming/label review, and Grafana dashboard refinement.
+2. Dashboard hardening: auth/session UX, error handling, pagination/filtering, config/budget/route views as supported by API, and frontend tests for API/util flows.
+3. Browser E2E: add Playwright (or equivalent) interactive admin flow tests (login, create project/key, revoke, view usage/audit) against a real running gateway.
+4. Security hardening pass: secret redaction audit, log/error review, SSRF/DNS-rebind/outbound policy tests, request size/timeouts, metrics protection defaults, dependency/container scan notes.
+5. CI verification: ensure workflow passes in GitHub (or local act-compatible check where possible), add frontend e2e job if stable.
+6. Docker production build verification and Northflank deployment template validation.
+7. Astro Starlight docs site with real build.
+8. Astro + Tailwind marketing site with real build.
+9. SEO/AEO/GEO/CTR implementation and metadata/copy review (no em dashes in user-visible text).
+10. Framework integration examples with smoke tests.
+11. Reproducible benchmark suite/results artifact (document machine/config/commands; no fake claims).
+12. GoReleaser dry-run/release workflow validation, multi-platform builds, SBOM/provenance verification.
+13. Final security and spec-compliance audit with evidence.
 
-## Resume note
+## Exact next implementation task
 
-- Last completed this turn: tasks 4-8 implemented and committed; task 9/10 partially scaffolded; security hardening started.
-- Environment findings (2026-12-19): host is amd64 (`x86_64`), but installed Go is `go1.27.5 linux/386` at `/usr/local/go/bin/go` (cgo broken for 32-bit here). Node v24.18.0, npm 12.2.1, bun 1.4.4, docker 29.10.2, docker compose v5.8.1, psql, redis-cli are available on PATH. Use docker for amd64 race/integration verification when needed.
-- Security progress: API key expiration added (migration 0005, store/CLI/server auth checks, tests). Base URL SSRF guard added in config validation (blocks metadata/private/link-local/non-local http; allows localhost for local provider types). Admin token config + `/v1/admin/*` bearer guard added (deny by default when admin token not configured). Admin project/key CRUD endpoints added (`/v1/admin/projects`, `/v1/admin/keys`, revoke) with audit log recording on create/revoke (migration 0006 audit_logs). Audit log list endpoint wired (`GET /v1/admin/audit-logs`). Dial-time outbound IP guard added for provider HTTP clients (blocks private/link-local/metadata; loopback allowed only for local endpoints; redirects disabled).
-- This session (verified): config-level model allowlist/blocklist added (`access.allowed_models` / `access.blocked_models`, case-insensitive, blocklist wins) with server enforcement on chat+embeddings and tests. API key rotation workflow added (SQLite transactional rotate, admin `POST /v1/admin/keys/{id}/rotate`, CLI `keys rotate --id ...`, audit event, server/store tests). Admin session login/logout added (`POST /v1/admin/login`, `POST /v1/admin/logout`, in-memory session tokens accepted by admin auth middleware) with tests. Embedded dashboard replaced with a functional self-contained admin page (login, health, usage, projects, keys create/rotate/revoke, usage records, trace lookup, audit logs). Postgres storage adapter added (`internal/storage/postgres`, migrations 0001-0007, pgx driver) and wired into `start` + `keys` CLI. Shared storage contract test suite added (`internal/storage/contract_test.go`) and run against both SQLite and real Postgres (docker `postgres:16-alpine`, local container, `TEST_POSTGRES_DSN` env-gated) covering migrations/open, project/key create/lookup/list, key rotation+revocation, usage persistence+project filter, trace/audit persistence, budget reserve/settle/release idempotency, and concurrent reservation safety. SQLite `ReserveBudget` made idempotent for duplicate reservation IDs (matches Postgres). `CGO_ENABLED=0 go fmt/vet/test ./...` and Postgres-gated contract/integration tests passed.
-- Credential management (verified): `internal/secrets` AES-256-GCM with AAD-bound encryption, versioned keyring (active+older keys), and tests. DB schema/migrations 0008 added for `provider_credentials` (SQLite+Postgres+project copy). Store CRUD/rotate/revoke/active-lookup methods added to both stores and covered by shared contract tests (real Postgres+SQLite). `internal/credentials.Manager` encrypts on create/rotate and decrypts for resolution; never exposes plaintext. Admin API endpoints added (`GET/POST /v1/admin/credentials`, rotate/revoke) with audit logging and server test proving secrets are not returned.
-- Gateway credential resolution (verified): gateway now resolves upstream provider credentials per authenticated project via resolver (project ID from server auth context, never client-supplied). Decrypt/resolve happens per attempt; missing/revoked/undecryptable project credential fails the attempt (no silent cross-project fallback). Global config credentials remain policy-controlled (`security.allow_global_provider_credentials`, default true for backward compat). Gateway tests cover missing project credential denial when global disabled, project-scoped resolution, and resolution error no-fallback.
-- This session (2026-12-19, continued): verified in-progress tenant-isolation changes; `/v1/usage/summary` now scoped by authenticated project (server passes auth project; SQLite/Postgres `UsageSummaryForProject` added). Added negative cross-tenant server tests (usage summary/export forced to auth project; trace get returns not-found for other project). Implemented basic provider/model authorization (item 2 partial): config `access.projects.<id>` policies (`allowed_models/blocked_models/allowed_providers/blocked_providers`), project-aware model check in server, provider+resolved-model enforcement in gateway before attempt. Config/gateway tests added.
-- This session (autonomous continuation): hardened tenant isolation on read surfaces. Static/global config API keys (no project binding) are now rejected with 403 on `/v1/usage/summary`, `/v1/usage/export`, and `/v1/traces/{id}` when auth is enabled (prevents cross-tenant reads). `/v1/models` now filtered by project/model policy. Added server test `TestGlobalStaticKeyDeniedUsageAndTraceReads` and contract isolation assertions for per-project usage summary and cross-project credential non-visibility (SQLite + Postgres contract suite shape).
-- This session (autonomous continuation, later): verified encrypted credential lifecycle with `internal/credentials` manager test (create/resolve/rotate/revoke, no plaintext, cross-project resolve denied). Fixed Postgres contract test DSN derivation to support non-`aigw_test` DB names. Added `internal/limiter` package (in-memory + Redis distributed RPM/concurrency limiter) with unit tests and env-gated Redis integration test (passed against docker redis:7-alpine). Redis limiter is not yet wired into server/config/runtime path; item 4 remains partial.
-- Verification (actual): `CGO_ENABLED=0 /usr/local/go/bin/gofmt -l` on changed Go files (clean after fmt), `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` clean, `CGO_ENABLED=0 /usr/local/go/bin/go test ./...` pass.
-
-## Still actionable next (exact)
-
-1. [done this session] **Redis limiter wired into runtime (item 4)**: config now supports `server.max_concurrency`, `storage.redis_addr/password/db`; `start` constructs Redis limiter when redis addr configured, else in-memory limiter when limits configured; server uses limiter interface for RPM + concurrency acquire/release on chat/embeddings. Server tests added for limiter denial path. Redis integration test passed (`TEST_REDIS_ADDR=127.0.0.1:56379`, docker redis:7-alpine).
-2. [done this session] **Multi-instance PostgreSQL budget verification (item 5)**: added env-gated integration test `tests/budget_multiinstance_test.go` using two Postgres store handles against same DB; concurrent reservations prove no over-spend and accounting matches (`TEST_POSTGRES_DSN=postgres://postgres:postgres@127.0.0.1:55432/aigw_test?sslmode=disable`, PASS).
-3. **Provider/model authz hardening (items 1-2 remaining)**: add store-level negative isolation tests for budget/audit/project boundaries where missing; ensure admin cross-project behavior documented; confirm trace/usage responses never leak secrets.
-4. **Production dashboard (items 6-7)**: rebuild `apps/dashboard` as real React+TS+Vite+Tailwind app with API integration (login, projects, keys, credentials, usage, traces, audit, health), add frontend unit tests and browser E2E tests.
-5. **Observability (item 8)**: add OpenTelemetry traces/metrics export, Prometheus metrics hardening, Grafana dashboard/config.
-6. **Security hardening (item 9)**: audit secret redaction in logs/errors/exports, tighten request validation, SSRF/DNS-rebind guards review, authz boundaries, headers/timeouts.
-7. [partial this session] **CI (item 10)**: updated `.github/workflows/ci.yml` to run fmt/vet/test with real Postgres+Redis services and race job on ubuntu-latest (amd64). Frontend test job still pending until dashboard app exists. Workflow not executed in GitHub Actions from this environment.
-8. **Docker/Northflank (items 11-12)**: production Dockerfile/build, compose, Northflank sandbox prep docs/config.
-9. **Docs/marketing/examples (items 13-16)**: Astro+Tailwind marketing site, Astro Starlight docs, SEO/AEO/GEO/CTR, framework integration examples.
-10. **Benchmarks/release/audit (items 17-20)**: reproducible benchmarks, GoReleaser + multi-platform/SBOM/provenance, final security/spec-compliance audit.
-
-**Exact next implementation task:** implement production React/TypeScript/Vite/Tailwind dashboard (`apps/dashboard`) with real API integration (login, projects, keys, credentials, usage, traces, audit, health), then add frontend unit tests and browser E2E tests (items 6-7). After that: observability (OTel/Prom/Grafana), security hardening pass, Docker/Northflank, Astro marketing/docs, SEO/AEO/GEO/CTR, framework examples, benchmarks, GoReleaser/SBOM/provenance, final compliance audit.
+Add interactive browser E2E coverage for the dashboard admin flow using a reproducible local runner (prefer Playwright with system Chromium/Chrome if installable without network blockers; otherwise add a deterministic CDP-based browser test script) that exercises login, project creation, key creation/revocation, and audit/usage rendering against a real local gateway instance. Then harden dashboard API error handling for auth expiry and add those tests to CI.
