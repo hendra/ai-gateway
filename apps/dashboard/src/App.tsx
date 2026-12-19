@@ -54,7 +54,9 @@ export function App() {
   const [audits, setAudits] = useState<Audit[]>([])
   const [traceId, setTraceId] = useState('')
   const [trace, setTrace] = useState<any>(null)
+  const [models, setModels] = useState<any[]>([])
   const [usageFilter, setUsageFilter] = useState('')
+  const [usageProjectFilter, setUsageProjectFilter] = useState('')
   const [auditFilter, setAuditFilter] = useState('')
   const [usageLimit, setUsageLimit] = useState('50')
   const [auditLimit, setAuditLimit] = useState('50')
@@ -82,12 +84,18 @@ export function App() {
       const h = await api<any>('/healthz')
       setHealth(h)
     } catch (e) { setHealth(null) }
+    try {
+      const m = await api<any>('/v1/models')
+      setModels(m?.data || [])
+    } catch { setModels([]) }
     if (!token) return
+    const usageParams = new URLSearchParams({ format: 'json', limit: usageLimit || '50' })
+    if (usageProjectFilter.trim()) usageParams.set('project_id', usageProjectFilter.trim())
     const results = await Promise.allSettled([
       api<{data: Project[]}>('/v1/admin/projects', {}, token),
       api<{data: KeyInfo[]}>('/v1/admin/keys', {}, token),
       api<{data: Credential[]}>('/v1/admin/credentials', {}, token),
-      api<{data: UsageRow[]}>(`/v1/usage/export?format=json&limit=${encodeURIComponent(usageLimit||'50')}`, {}, token),
+      api<{data: UsageRow[]}>(`/v1/usage/export?${usageParams.toString()}`, {}, token),
       api<{data: Audit[]}>(`/v1/admin/audit-logs?limit=${encodeURIComponent(auditLimit||'50')}`, {}, token),
       api<Summary>('/v1/usage/summary', {}, token),
     ])
@@ -245,6 +253,25 @@ export function App() {
                     </dl>
                   ) : <p className="text-sm text-slate-400">No summary available (requires project-scoped key for inference usage; admin view shows stored totals when available).</p>}
                 </Card>
+                <Card title="Configured models/routes">
+                  {models.length > 0 ? (
+                    <Table headers={['ID', 'Owned by']}>
+                      {models.map((m: any) => (
+                        <tr key={m.id} className="border-t border-slate-800">
+                          <td className="py-2 pr-3 font-mono text-xs">{m.id}</td>
+                          <td className="py-2 pr-3 text-xs text-slate-400">{m.owned_by || '-'}</td>
+                        </tr>
+                      ))}
+                    </Table>
+                  ) : <p className="text-sm text-slate-400">No models loaded.</p>}
+                </Card>
+                <Card title="Operator notes">
+                  <ul className="text-sm text-slate-300 space-y-2 list-disc pl-5">
+                    <li>Admin endpoints require a configured admin token and session login.</li>
+                    <li>API key secrets and provider credentials are shown only at creation/rotation time; stored credentials remain encrypted.</li>
+                    <li>Usage export supports server-side project filtering; trace lookup requires a request ID.</li>
+                  </ul>
+                </Card>
               </div>
             )}
 
@@ -335,6 +362,9 @@ export function App() {
             {tab === 'Usage' && (
               <Card title="Recent usage records">
                 <div className="flex flex-wrap gap-3 mb-4 items-end">
+                  <label className="block text-sm">Project ID (server filter)
+                    <input className="mt-1 w-56 px-3 py-2 rounded bg-slate-950 border border-slate-700 text-sm" value={usageProjectFilter} onChange={e => setUsageProjectFilter(e.target.value)} placeholder="project id (optional)" />
+                  </label>
                   <label className="block text-sm">Filter
                     <input className="mt-1 w-64 px-3 py-2 rounded bg-slate-950 border border-slate-700 text-sm" value={usageFilter} onChange={e => setUsageFilter(e.target.value)} placeholder="project, provider, model, outcome" />
                   </label>
