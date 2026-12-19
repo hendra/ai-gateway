@@ -106,15 +106,29 @@ func TestAPIKeyExpiryPersisted(t *testing.T) {
 func TestBudgetReserveSettleIdempotent(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "test.db")
 	s, err := Open(dsn)
-	if err != nil { t.Fatalf("Open: %v", err) }
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
 	defer func() { _ = s.Close() }()
 	ctx := t.Context()
-	if err := s.UpsertBudgetLimit(ctx, "project:p1", 100); err != nil { t.Fatalf("UpsertBudgetLimit: %v", err) }
-	if err := s.ReserveBudget(ctx, "r1", "project:p1", 40); err != nil { t.Fatalf("ReserveBudget: %v", err) }
-	if err := s.SettleBudget(ctx, "r1", 30); err != nil { t.Fatalf("SettleBudget: %v", err) }
+	if err := s.UpsertBudgetLimit(ctx, "project:p1", 100); err != nil {
+		t.Fatalf("UpsertBudgetLimit: %v", err)
+	}
+	if err := s.ReserveBudget(ctx, "r1", "project:p1", 40); err != nil {
+		t.Fatalf("ReserveBudget: %v", err)
+	}
+	if err := s.SettleBudget(ctx, "r1", 30); err != nil {
+		t.Fatalf("SettleBudget: %v", err)
+	}
 	// idempotent
-	if err := s.SettleBudget(ctx, "r1", 30); err != nil { t.Fatalf("SettleBudget idempotent: %v", err) }
+	if err := s.SettleBudget(ctx, "r1", 30); err != nil {
+		t.Fatalf("SettleBudget idempotent: %v", err)
+	}
 	st, err := s.GetBudgetState(ctx, "project:p1")
-	if err != nil { t.Fatalf("GetBudgetState: %v", err) }
-	if st.SpentMinorUnits != 30 || st.ReservedMinorUnits != 0 { t.Fatalf("state=%+v", st) }
+	if err != nil {
+		t.Fatalf("GetBudgetState: %v", err)
+	}
+	if st.SpentMinorUnits != 30 || st.ReservedMinorUnits != 0 {
+		t.Fatalf("state=%+v", st)
+	}
 }

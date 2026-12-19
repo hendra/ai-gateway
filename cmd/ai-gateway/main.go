@@ -151,6 +151,9 @@ func runStart(args []string) {
 	var revokeAPIKey func(context.Context, string) error
 	var recordAuditLog func(context.Context, server.AuditEvent) error
 	var listAuditLogs func(context.Context, int) ([]server.AuditLogInfo, error)
+	var reserveBudgetDB func(context.Context, string, string, int64) error
+	var settleBudgetDB func(context.Context, string, int64) error
+	var releaseBudgetDB func(context.Context, string) error
 	if cfg.Storage.Driver == "sqlite" {
 		store, err := sqlite.Open(cfg.Storage.DSN)
 		if err != nil {
@@ -263,6 +266,27 @@ func runStart(args []string) {
 			}
 			return out, nil
 		}
+		if cfg.Budgets.Enabled {
+			if err := store.UpsertBudgetLimit(context.Background(), "global", cfg.Budgets.GlobalLimitMinorUnits); err != nil {
+				fmt.Fprintf(os.Stderr, "budget init error: %v\n", err)
+				os.Exit(1)
+			}
+			for pid, lim := range cfg.Budgets.ProjectLimitsMinorUnits {
+				pid = strings.TrimSpace(pid)
+				if pid == "" {
+					continue
+				}
+				if err := store.UpsertBudgetLimit(context.Background(), "project:"+pid, lim); err != nil {
+					fmt.Fprintf(os.Stderr, "budget init error: %v\n", err)
+					os.Exit(1)
+				}
+			}
+			reserveBudgetDB = func(ctx context.Context, id, scope string, amount int64) error {
+				return store.ReserveBudget(ctx, id, scope, amount)
+			}
+			settleBudgetDB = func(ctx context.Context, id string, actual int64) error { return store.SettleBudget(ctx, id, actual) }
+			releaseBudgetDB = func(ctx context.Context, id string) error { return store.ReleaseBudget(ctx, id) }
+		}
 	}
 
 	gw, err := gateway.New(cfg)
@@ -288,6 +312,9 @@ func runStart(args []string) {
 		RevokeAPIKey:                  revokeAPIKey,
 		RecordAuditLog:                recordAuditLog,
 		ListAuditLogs:                 listAuditLogs,
+		ReserveBudgetDB:               reserveBudgetDB,
+		SettleBudgetDB:                settleBudgetDB,
+		ReleaseBudgetDB:               releaseBudgetDB,
 		RateLimitRPM:                  cfg.Server.RateLimitRPM,
 		AuthEnabled:                   cfg.Auth.Enabled,
 		APIKeys:                       cfg.Auth.APIKeys,

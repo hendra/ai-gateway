@@ -145,6 +145,9 @@ type Server struct {
 	revokeAPIKey     func(context.Context, string) error
 	recordAuditLog   func(context.Context, AuditEvent) error
 	listAuditLogs    func(context.Context, int) ([]AuditLogInfo, error)
+	reserveBudgetDB  func(context.Context, string, string, int64) error
+	settleBudgetDB   func(context.Context, string, int64) error
+	releaseBudgetDB  func(context.Context, string) error
 	rateLimiter      *rateLimiter
 	authEnabled      bool
 	apiKeys          map[string]struct{}
@@ -171,6 +174,9 @@ type Options struct {
 	RevokeAPIKey                  func(context.Context, string) error
 	RecordAuditLog                func(context.Context, AuditEvent) error
 	ListAuditLogs                 func(context.Context, int) ([]AuditLogInfo, error)
+	ReserveBudgetDB               func(context.Context, string, string, int64) error
+	SettleBudgetDB                func(context.Context, string, int64) error
+	ReleaseBudgetDB               func(context.Context, string) error
 	RateLimitRPM                  int
 	AuthEnabled                   bool
 	APIKeys                       []string
@@ -189,7 +195,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken)}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, listAuditLogs: opts.ListAuditLogs, reserveBudgetDB: opts.ReserveBudgetDB, settleBudgetDB: opts.SettleBudgetDB, releaseBudgetDB: opts.ReleaseBudgetDB, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken)}
 	if opts.BudgetEnabled {
 		bt := budget.New()
 		// Global scope always exists when budgets are enabled; limit 0 means unlimited.
@@ -561,13 +567,16 @@ func requestIDFromContext(ctx context.Context) string {
 }
 
 type budgetHold struct {
-	global       *budget.Reservation
-	project      *budget.Reservation
-	projectScope string
+	global         *budget.Reservation
+	project        *budget.Reservation
+	projectScope   string
+	globalDBID     string
+	projectDBID    string
+	projectDBScope string
 }
 
 func (s *Server) reserveBudget(ctx context.Context) (*budgetHold, error) {
-	if s.budgets == nil {
+	if s.budgets == nil && s.reserveBudgetDB == nil {
 		return nil, nil
 	}
 	amount := s.budgetReserve
@@ -575,12 +584,36 @@ func (s *Server) reserveBudget(ctx context.Context) (*budgetHold, error) {
 		amount = 1
 	}
 	hold := &budgetHold{}
+	projectID, _ := ctx.Value(authProjectIDKey).(string)
+
+	// Prefer durable DB budget when configured.
+	if s.reserveBudgetDB != nil {
+		globalID := "bdr_" + fmt.Sprintf("%d", time.Now().UnixNano())
+		if err := s.reserveBudgetDB(ctx, globalID, "global", amount); err != nil {
+			return nil, err
+		}
+		hold.globalDBID = globalID
+		if strings.TrimSpace(projectID) != "" {
+			scope := "project:" + projectID
+			projectIDRes := "bdr_" + fmt.Sprintf("%d_p", time.Now().UnixNano())
+			if err := s.reserveBudgetDB(ctx, projectIDRes, scope, amount); err != nil {
+				if s.releaseBudgetDB != nil {
+					_ = s.releaseBudgetDB(ctx, globalID)
+				}
+				return nil, err
+			}
+			hold.projectDBID = projectIDRes
+			hold.projectDBScope = scope
+		}
+		return hold, nil
+	}
+
+	// In-memory fallback.
 	g, err := s.budgets.Reserve("global", amount)
 	if err != nil {
 		return nil, err
 	}
 	hold.global = g
-	projectID, _ := ctx.Value(authProjectIDKey).(string)
 	if strings.TrimSpace(projectID) != "" {
 		scope := "project:" + projectID
 		// auto-create limit-less scope? no: only reserve if scope configured
@@ -598,7 +631,7 @@ func (s *Server) reserveBudget(ctx context.Context) (*budgetHold, error) {
 }
 
 func (s *Server) settleBudget(hold *budgetHold, rec UsageRecord) {
-	if s.budgets == nil || hold == nil {
+	if hold == nil {
 		return
 	}
 	actual := rec.CostMinorUnits
@@ -609,6 +642,18 @@ func (s *Server) settleBudget(hold *budgetHold, rec UsageRecord) {
 			actual = 1
 		}
 	}
+	if s.settleBudgetDB != nil {
+		if hold.projectDBID != "" {
+			_ = s.settleBudgetDB(context.Background(), hold.projectDBID, actual)
+		}
+		if hold.globalDBID != "" {
+			_ = s.settleBudgetDB(context.Background(), hold.globalDBID, actual)
+		}
+		return
+	}
+	if s.budgets == nil {
+		return
+	}
 	if hold.project != nil {
 		_ = s.budgets.Settle(hold.project, actual)
 	}
@@ -618,7 +663,19 @@ func (s *Server) settleBudget(hold *budgetHold, rec UsageRecord) {
 }
 
 func (s *Server) releaseBudget(hold *budgetHold) {
-	if s.budgets == nil || hold == nil {
+	if hold == nil {
+		return
+	}
+	if s.releaseBudgetDB != nil {
+		if hold.projectDBID != "" {
+			_ = s.releaseBudgetDB(context.Background(), hold.projectDBID)
+		}
+		if hold.globalDBID != "" {
+			_ = s.releaseBudgetDB(context.Background(), hold.globalDBID)
+		}
+		return
+	}
+	if s.budgets == nil {
 		return
 	}
 	if hold.project != nil {

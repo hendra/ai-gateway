@@ -395,10 +395,10 @@ func (s *Store) ListUsageRecords(ctx context.Context, projectID string, limit in
 }
 
 type BudgetState struct {
-	Scope             string `json:"scope"`
-	LimitMinorUnits   int64  `json:"limit_minor_units"`
-	SpentMinorUnits   int64  `json:"spent_minor_units"`
-	ReservedMinorUnits int64 `json:"reserved_minor_units"`
+	Scope              string `json:"scope"`
+	LimitMinorUnits    int64  `json:"limit_minor_units"`
+	SpentMinorUnits    int64  `json:"spent_minor_units"`
+	ReservedMinorUnits int64  `json:"reserved_minor_units"`
 }
 
 func (s *Store) UpsertBudgetLimit(ctx context.Context, scope string, limit int64) error {
