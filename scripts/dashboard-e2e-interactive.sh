@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="/tmp/opencode/ai-gateway-e2e-interactive"
-CFG="/tmp/opencode/aigw-dashboard-e2e-interactive.yaml"
-DB="/tmp/opencode/aigw-dashboard-e2e-interactive.db"
-LOG="/tmp/opencode/aigw-dashboard-e2e-interactive.log"
+TMPDIR_BASE="${TMPDIR:-/tmp}/ai-gateway-e2e"
+mkdir -p "$TMPDIR_BASE"
+BIN="$TMPDIR_BASE/ai-gateway-e2e-interactive"
+CFG="$TMPDIR_BASE/aigw-dashboard-e2e-interactive.yaml"
+DB="$TMPDIR_BASE/aigw-dashboard-e2e-interactive.db"
+LOG="$TMPDIR_BASE/aigw-dashboard-e2e-interactive.log"
 ADDR="127.0.0.1:18109"
 ADMIN_TOKEN="test-admin-token"
 

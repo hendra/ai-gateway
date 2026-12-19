@@ -8,9 +8,11 @@ CGO_ENABLED=0 /usr/local/go/bin/go test ./internal/routing -run '^$' -bench . -b
 
 echo
 echo "== Local HTTP smoke benchmark (mock provider) =="
-BIN="/tmp/opencode/ai-gateway-bench"
-CFG="/tmp/opencode/aigw-bench.yaml"
-DB="/tmp/opencode/aigw-bench.db"
+TMPDIR_BASE="${TMPDIR:-/tmp}/ai-gateway-bench"
+mkdir -p "$TMPDIR_BASE"
+BIN="$TMPDIR_BASE/ai-gateway-bench"
+CFG="$TMPDIR_BASE/aigw-bench.yaml"
+DB="$TMPDIR_BASE/aigw-bench.db"
 ADDR="127.0.0.1:18100"
 rm -f "$DB"
 cat > "$CFG" <<YAML
@@ -37,7 +39,7 @@ routes:
         model: mock-model
 YAML
 CGO_ENABLED=0 /usr/local/go/bin/go build -o "$BIN" ./cmd/ai-gateway
-"$BIN" start --config "$CFG" >/tmp/opencode/aigw-bench.log 2>&1 &
+"$BIN" start --config "$CFG" >"$TMPDIR_BASE/aigw-bench.log" 2>&1 &
 PID=$!
 cleanup() { kill "$PID" >/dev/null 2>&1 || true; wait "$PID" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
