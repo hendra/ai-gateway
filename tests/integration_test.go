@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/ai-gateway/ai-gateway/internal/storage/postgres"
 	"github.com/ai-gateway/ai-gateway/internal/storage/sqlite"
 )
 
@@ -25,7 +26,25 @@ func TestPostgresIntegration(t *testing.T) {
 	if dsn == "" {
 		t.Skip("TEST_POSTGRES_DSN not set")
 	}
-	t.Skip("postgres storage adapter not implemented in this build")
+	store, err := postgres.Open(dsn)
+	if err != nil {
+		t.Fatalf("open postgres: %v", err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	if err := store.CreateProject(ctx, "p1", "Project 1"); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	if err := store.RecordUsage(ctx, postgres.UsageRecord{RequestID: "r1", ProjectID: "p1", Provider: "p", Model: "m", Outcome: "success", CostKnown: true, CostMinorUnits: 12, Currency: "USD"}); err != nil {
+		t.Fatalf("record usage: %v", err)
+	}
+	sum, err := store.UsageSummary(ctx)
+	if err != nil {
+		t.Fatalf("usage summary: %v", err)
+	}
+	if sum.Requests < 1 || sum.CostMinorUnits < 12 {
+		t.Fatalf("unexpected summary: %+v", sum)
+	}
 }
 
 func TestRedisIntegration(t *testing.T) {

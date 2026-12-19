@@ -21,6 +21,7 @@ import (
 	"github.com/ai-gateway/ai-gateway/internal/configmgr"
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
 	"github.com/ai-gateway/ai-gateway/internal/server"
+	"github.com/ai-gateway/ai-gateway/internal/storage/postgres"
 	"github.com/ai-gateway/ai-gateway/internal/storage/sqlite"
 	"gopkg.in/yaml.v3"
 )
@@ -326,6 +327,147 @@ func runStart(args []string) {
 			settleBudgetDB = func(ctx context.Context, id string, actual int64) error { return store.SettleBudget(ctx, id, actual) }
 			releaseBudgetDB = func(ctx context.Context, id string) error { return store.ReleaseBudget(ctx, id) }
 		}
+	} else if cfg.Storage.Driver == "postgres" {
+		store, err := postgres.Open(cfg.Storage.DSN)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "storage init error: %v\n", err)
+			os.Exit(1)
+		}
+		defer func() { _ = store.Close() }()
+		log.Info("postgres storage ready")
+		recordUsage = func(ctx context.Context, r server.UsageRecord) error {
+			return store.RecordUsage(ctx, postgres.UsageRecord{RequestID: r.RequestID, ProjectID: r.ProjectID, Provider: r.Provider, Model: r.Model, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens, TotalTokens: r.TotalTokens, CostMinorUnits: r.CostMinorUnits, CostKnown: r.CostKnown, Currency: r.Currency, Outcome: r.Outcome, Simulated: r.Simulated})
+		}
+		recordTrace = func(ctx context.Context, t server.TraceRecord) error {
+			return store.RecordTrace(ctx, postgres.TraceRecord{RequestID: t.RequestID, ProjectID: t.ProjectID, Route: t.Route, RequestedModel: t.RequestedModel, Provider: t.Provider, Model: t.Model, Outcome: t.Outcome, AttemptsJSON: t.AttemptsJSON})
+		}
+		getTrace = func(ctx context.Context, id string) (server.TraceRecord, error) {
+			t, err := store.GetTrace(ctx, id)
+			if err != nil {
+				return server.TraceRecord{}, err
+			}
+			return server.TraceRecord{RequestID: t.RequestID, ProjectID: t.ProjectID, Route: t.Route, RequestedModel: t.RequestedModel, Provider: t.Provider, Model: t.Model, Outcome: t.Outcome, AttemptsJSON: t.AttemptsJSON}, nil
+		}
+		getUsageSummary = func(ctx context.Context) (server.UsageSummary, error) {
+			su, err := store.UsageSummary(ctx)
+			if err != nil {
+				return server.UsageSummary{}, err
+			}
+			return server.UsageSummary{Requests: su.Requests, PromptTokens: su.PromptTokens, CompletionTokens: su.CompletionTokens, TotalTokens: su.TotalTokens, CostMinorUnits: su.CostMinorUnits, PricedRequests: su.PricedRequests, UnpricedRequests: su.UnpricedRequests}, nil
+		}
+		listUsageRecords = func(ctx context.Context, projectID string, limit int) ([]server.UsageRecordRow, error) {
+			rows, err := store.ListUsageRecords(ctx, projectID, limit)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]server.UsageRecordRow, 0, len(rows))
+			for _, r := range rows {
+				out = append(out, server.UsageRecordRow{RequestID: r.RequestID, ProjectID: r.ProjectID, Provider: r.Provider, Model: r.Model, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens, TotalTokens: r.TotalTokens, CostMinorUnits: r.CostMinorUnits, CostKnown: r.CostKnown, Currency: r.Currency, Outcome: r.Outcome, Simulated: r.Simulated, CreatedAt: r.CreatedAt})
+			}
+			return out, nil
+		}
+		lookupAPIKey = func(ctx context.Context, hash string) (server.AuthLookupResult, error) {
+			k, err := store.LookupAPIKey(ctx, hash)
+			if err != nil {
+				return server.AuthLookupResult{Found: false}, nil
+			}
+			return server.AuthLookupResult{KeyID: k.ID, ProjectID: k.ProjectID, Revoked: strings.TrimSpace(k.RevokedAt) != "", ExpiresAt: k.ExpiresAt, Found: true}, nil
+		}
+		listProjects = func(ctx context.Context) ([]server.ProjectInfo, error) {
+			items, err := store.ListProjects(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]server.ProjectInfo, 0, len(items))
+			for _, p := range items {
+				out = append(out, server.ProjectInfo{ID: p.ID, Name: p.Name, CreatedAt: p.CreatedAt})
+			}
+			return out, nil
+		}
+		createProject = func(ctx context.Context, id, name string) error { return store.CreateProject(ctx, id, name) }
+		listAPIKeysAdmin = func(ctx context.Context) ([]server.APIKeyInfo, error) {
+			items, err := store.ListAPIKeys(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]server.APIKeyInfo, 0, len(items))
+			for _, k := range items {
+				out = append(out, server.APIKeyInfo{ID: k.ID, ProjectID: k.ProjectID, Name: k.Name, Prefix: k.Prefix, CreatedAt: k.CreatedAt, RevokedAt: k.RevokedAt, ExpiresAt: k.ExpiresAt})
+			}
+			return out, nil
+		}
+		createAPIKey = func(ctx context.Context, k server.APIKeyCreate) error {
+			return store.CreateAPIKey(ctx, postgres.APIKey{ID: k.ID, ProjectID: k.ProjectID, Name: k.Name, Prefix: k.Prefix, KeyHash: k.KeyHash, ExpiresAt: k.ExpiresAt})
+		}
+		rotateAPIKey = func(ctx context.Context, oldID string, k server.APIKeyCreate) (server.APIKeyInfo, error) {
+			nk, err := store.RotateAPIKey(ctx, oldID, postgres.APIKey{ID: k.ID, ProjectID: k.ProjectID, Name: k.Name, Prefix: k.Prefix, KeyHash: k.KeyHash, ExpiresAt: k.ExpiresAt})
+			if err != nil {
+				return server.APIKeyInfo{}, err
+			}
+			return server.APIKeyInfo{ID: nk.ID, ProjectID: nk.ProjectID, Name: nk.Name, Prefix: nk.Prefix, CreatedAt: nk.CreatedAt, RevokedAt: nk.RevokedAt, ExpiresAt: nk.ExpiresAt}, nil
+		}
+		revokeAPIKey = func(ctx context.Context, id string) error { return store.RevokeAPIKey(ctx, id) }
+		recordAuditLog = func(ctx context.Context, e server.AuditEvent) error {
+			return store.RecordAuditLog(ctx, postgres.AuditLog{ID: fmt.Sprintf("aud_%d", time.Now().UnixNano()), ActorType: e.ActorType, ActorID: e.ActorID, Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, ProjectID: e.ProjectID, Metadata: e.MetadataJSON})
+		}
+		listAuditLogs = func(ctx context.Context, limit int) ([]server.AuditLogInfo, error) {
+			items, err := store.ListAuditLogs(ctx, limit)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]server.AuditLogInfo, 0, len(items))
+			for _, a := range items {
+				out = append(out, server.AuditLogInfo{ID: a.ID, ActorType: a.ActorType, ActorID: a.ActorID, Action: a.Action, TargetType: a.TargetType, TargetID: a.TargetID, ProjectID: a.ProjectID, Metadata: a.Metadata, CreatedAt: a.CreatedAt})
+			}
+			return out, nil
+		}
+		if cfg.Budgets.Enabled {
+			if err := store.UpsertBudgetLimit(context.Background(), "global", cfg.Budgets.GlobalLimitMinorUnits); err != nil {
+				fmt.Fprintf(os.Stderr, "budget init error: %v\n", err)
+				os.Exit(1)
+			}
+			for pid, lim := range cfg.Budgets.ProjectLimitsMinorUnits {
+				pid = strings.TrimSpace(pid)
+				if pid == "" {
+					continue
+				}
+				if err := store.UpsertBudgetLimit(context.Background(), "project:"+pid, lim); err != nil {
+					fmt.Fprintf(os.Stderr, "budget init error: %v\n", err)
+					os.Exit(1)
+				}
+			}
+			ttl := time.Duration(cfg.Budgets.ReservationTTLSec) * time.Second
+			if ttl <= 0 {
+				ttl = 10 * time.Minute
+			}
+			expired, err := store.ExpireBudgetReservations(context.Background(), ttl)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "budget expiry sweep error: %v\n", err)
+				os.Exit(1)
+			}
+			if expired > 0 {
+				log.Info("expired stale budget reservations", "count", expired)
+			}
+			go func(ttl time.Duration) {
+				ticker := time.NewTicker(1 * time.Minute)
+				defer ticker.Stop()
+				for range ticker.C {
+					n, err := store.ExpireBudgetReservations(context.Background(), ttl)
+					if err != nil {
+						log.Warn("budget expiry sweep failed", "error", err)
+						continue
+					}
+					if n > 0 {
+						log.Info("expired stale budget reservations", "count", n)
+					}
+				}
+			}(ttl)
+			reserveBudgetDB = func(ctx context.Context, id, scope string, amount int64) error {
+				return store.ReserveBudget(ctx, id, scope, amount)
+			}
+			settleBudgetDB = func(ctx context.Context, id string, actual int64) error { return store.SettleBudget(ctx, id, actual) }
+			releaseBudgetDB = func(ctx context.Context, id string) error { return store.ReleaseBudget(ctx, id) }
+		}
 	}
 
 	gw, err := gateway.New(cfg)
@@ -551,16 +693,6 @@ func runKeys(args []string) {
 			fmt.Fprintf(os.Stderr, "config error: %v\n", err)
 			os.Exit(1)
 		}
-		store, err := sqlite.Open(cfg.Storage.DSN)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
-			os.Exit(1)
-		}
-		defer func() { _ = store.Close() }()
-		if err := store.CreateProject(context.Background(), *project, *project); err != nil {
-			fmt.Fprintf(os.Stderr, "create project: %v\n", err)
-			os.Exit(1)
-		}
 		raw := make([]byte, 24)
 		if _, err := rand.Read(raw); err != nil {
 			fmt.Fprintf(os.Stderr, "generate key: %v\n", err)
@@ -575,8 +707,39 @@ func runKeys(args []string) {
 		if *ttlHours > 0 {
 			expiresAt = time.Now().UTC().Add(time.Duration(*ttlHours) * time.Hour).Format("2006-01-02 15:04:05")
 		}
-		if err := store.CreateAPIKey(context.Background(), sqlite.APIKey{ID: id, ProjectID: *project, Name: *name, Prefix: prefix, KeyHash: hash, ExpiresAt: expiresAt}); err != nil {
-			fmt.Fprintf(os.Stderr, "create key: %v\n", err)
+		switch cfg.Storage.Driver {
+		case "sqlite":
+			store, err := sqlite.Open(cfg.Storage.DSN)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+				os.Exit(1)
+			}
+			defer func() { _ = store.Close() }()
+			if err := store.CreateProject(context.Background(), *project, *project); err != nil {
+				fmt.Fprintf(os.Stderr, "create project: %v\n", err)
+				os.Exit(1)
+			}
+			if err := store.CreateAPIKey(context.Background(), sqlite.APIKey{ID: id, ProjectID: *project, Name: *name, Prefix: prefix, KeyHash: hash, ExpiresAt: expiresAt}); err != nil {
+				fmt.Fprintf(os.Stderr, "create key: %v\n", err)
+				os.Exit(1)
+			}
+		case "postgres":
+			store, err := postgres.Open(cfg.Storage.DSN)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+				os.Exit(1)
+			}
+			defer func() { _ = store.Close() }()
+			if err := store.CreateProject(context.Background(), *project, *project); err != nil {
+				fmt.Fprintf(os.Stderr, "create project: %v\n", err)
+				os.Exit(1)
+			}
+			if err := store.CreateAPIKey(context.Background(), postgres.APIKey{ID: id, ProjectID: *project, Name: *name, Prefix: prefix, KeyHash: hash, ExpiresAt: expiresAt}); err != nil {
+				fmt.Fprintf(os.Stderr, "create key: %v\n", err)
+				os.Exit(1)
+			}
+		default:
+			fmt.Fprintf(os.Stderr, "unsupported storage driver: %s\n", cfg.Storage.Driver)
 			os.Exit(1)
 		}
 		fmt.Println("API key created (show once):")
@@ -595,22 +758,48 @@ func runKeys(args []string) {
 			fmt.Fprintf(os.Stderr, "config error: %v\n", err)
 			os.Exit(1)
 		}
-		store, err := sqlite.Open(cfg.Storage.DSN)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+		type keyRow struct{ ID, ProjectID, Name, Prefix, RevokedAt, ExpiresAt string }
+		var rows []keyRow
+		switch cfg.Storage.Driver {
+		case "sqlite":
+			store, err := sqlite.Open(cfg.Storage.DSN)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+				os.Exit(1)
+			}
+			defer func() { _ = store.Close() }()
+			keys, err := store.ListAPIKeys(context.Background())
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "list keys: %v\n", err)
+				os.Exit(1)
+			}
+			for _, k := range keys {
+				rows = append(rows, keyRow{k.ID, k.ProjectID, k.Name, k.Prefix, k.RevokedAt, k.ExpiresAt})
+			}
+		case "postgres":
+			store, err := postgres.Open(cfg.Storage.DSN)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+				os.Exit(1)
+			}
+			defer func() { _ = store.Close() }()
+			keys, err := store.ListAPIKeys(context.Background())
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "list keys: %v\n", err)
+				os.Exit(1)
+			}
+			for _, k := range keys {
+				rows = append(rows, keyRow{k.ID, k.ProjectID, k.Name, k.Prefix, k.RevokedAt, k.ExpiresAt})
+			}
+		default:
+			fmt.Fprintf(os.Stderr, "unsupported storage driver: %s\n", cfg.Storage.Driver)
 			os.Exit(1)
 		}
-		defer func() { _ = store.Close() }()
-		keys, err := store.ListAPIKeys(context.Background())
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "list keys: %v\n", err)
-			os.Exit(1)
-		}
-		if len(keys) == 0 {
+		if len(rows) == 0 {
 			fmt.Println("no keys")
 			return
 		}
-		for _, k := range keys {
+		for _, k := range rows {
 			status := "active"
 			if strings.TrimSpace(k.RevokedAt) != "" {
 				status = "revoked"
@@ -635,13 +824,29 @@ func runKeys(args []string) {
 			fmt.Fprintf(os.Stderr, "config error: %v\n", err)
 			os.Exit(1)
 		}
-		store, err := sqlite.Open(cfg.Storage.DSN)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+		err = nil
+		switch cfg.Storage.Driver {
+		case "sqlite":
+			store, e := sqlite.Open(cfg.Storage.DSN)
+			if e != nil {
+				fmt.Fprintf(os.Stderr, "storage error: %v\n", e)
+				os.Exit(1)
+			}
+			defer func() { _ = store.Close() }()
+			err = store.RevokeAPIKey(context.Background(), *id)
+		case "postgres":
+			store, e := postgres.Open(cfg.Storage.DSN)
+			if e != nil {
+				fmt.Fprintf(os.Stderr, "storage error: %v\n", e)
+				os.Exit(1)
+			}
+			defer func() { _ = store.Close() }()
+			err = store.RevokeAPIKey(context.Background(), *id)
+		default:
+			fmt.Fprintf(os.Stderr, "unsupported storage driver: %s\n", cfg.Storage.Driver)
 			os.Exit(1)
 		}
-		defer func() { _ = store.Close() }()
-		if err := store.RevokeAPIKey(context.Background(), *id); err != nil {
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "revoke key: %v\n", err)
 			os.Exit(1)
 		}
@@ -661,12 +866,6 @@ func runKeys(args []string) {
 			fmt.Fprintf(os.Stderr, "config error: %v\n", err)
 			os.Exit(1)
 		}
-		store, err := sqlite.Open(cfg.Storage.DSN)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
-			os.Exit(1)
-		}
-		defer func() { _ = store.Close() }()
 		raw := make([]byte, 24)
 		if _, err := rand.Read(raw); err != nil {
 			fmt.Fprintf(os.Stderr, "generate key: %v\n", err)
@@ -681,16 +880,43 @@ func runKeys(args []string) {
 		if *ttlHours > 0 {
 			expiresAt = time.Now().UTC().Add(time.Duration(*ttlHours) * time.Hour).Format("2006-01-02 15:04:05")
 		}
-		nk, err := store.RotateAPIKey(context.Background(), *id, sqlite.APIKey{ID: newID, Prefix: prefix, KeyHash: hash, ExpiresAt: expiresAt})
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "rotate key: %v\n", err)
+		var nkID, nkProject, nkName string
+		switch cfg.Storage.Driver {
+		case "sqlite":
+			store, err := sqlite.Open(cfg.Storage.DSN)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+				os.Exit(1)
+			}
+			defer func() { _ = store.Close() }()
+			nk, err := store.RotateAPIKey(context.Background(), *id, sqlite.APIKey{ID: newID, Prefix: prefix, KeyHash: hash, ExpiresAt: expiresAt})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "rotate key: %v\n", err)
+				os.Exit(1)
+			}
+			nkID, nkProject, nkName = nk.ID, nk.ProjectID, nk.Name
+		case "postgres":
+			store, err := postgres.Open(cfg.Storage.DSN)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "storage error: %v\n", err)
+				os.Exit(1)
+			}
+			defer func() { _ = store.Close() }()
+			nk, err := store.RotateAPIKey(context.Background(), *id, postgres.APIKey{ID: newID, Prefix: prefix, KeyHash: hash, ExpiresAt: expiresAt})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "rotate key: %v\n", err)
+				os.Exit(1)
+			}
+			nkID, nkProject, nkName = nk.ID, nk.ProjectID, nk.Name
+		default:
+			fmt.Fprintf(os.Stderr, "unsupported storage driver: %s\n", cfg.Storage.Driver)
 			os.Exit(1)
 		}
 		fmt.Println("API key rotated (show once):")
 		fmt.Println("old_id:", *id)
-		fmt.Println("id:", nk.ID)
-		fmt.Println("project:", nk.ProjectID)
-		fmt.Println("name:", nk.Name)
+		fmt.Println("id:", nkID)
+		fmt.Println("project:", nkProject)
+		fmt.Println("name:", nkName)
 		if expiresAt != "" {
 			fmt.Println("expires_at:", expiresAt)
 		}
