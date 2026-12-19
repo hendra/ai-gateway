@@ -278,6 +278,73 @@ func nullIfEmpty(v string) any {
 	return v
 }
 
+type Project struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"created_at"`
+}
+
+func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, created_at FROM projects ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Project
+	for rows.Next() {
+		var p Project
+		if err := rows.Scan(&p.ID, &p.Name, &p.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+type AuditLog struct {
+	ID         string `json:"id"`
+	ActorType  string `json:"actor_type"`
+	ActorID    string `json:"actor_id"`
+	Action     string `json:"action"`
+	TargetType string `json:"target_type"`
+	TargetID   string `json:"target_id"`
+	ProjectID  string `json:"project_id"`
+	Metadata   string `json:"metadata_json"`
+	CreatedAt  string `json:"created_at"`
+}
+
+func (s *Store) RecordAuditLog(ctx context.Context, a AuditLog) error {
+	if a.Metadata == "" {
+		a.Metadata = "{}"
+	}
+	_, err := s.DB.ExecContext(ctx, `
+		INSERT INTO audit_logs (id, actor_type, actor_id, action, target_type, target_id, project_id, metadata_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.ActorType, a.ActorID, a.Action, a.TargetType, a.TargetID, a.ProjectID, a.Metadata,
+	)
+	return err
+}
+
+func (s *Store) ListAuditLogs(ctx context.Context, limit int) ([]AuditLog, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, actor_type, actor_id, action, target_type, target_id, project_id, metadata_json, created_at FROM audit_logs ORDER BY created_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditLog
+	for rows.Next() {
+		var a AuditLog
+		if err := rows.Scan(&a.ID, &a.ActorType, &a.ActorID, &a.Action, &a.TargetType, &a.TargetID, &a.ProjectID, &a.Metadata, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 type UsageRecordRow struct {
 	RequestID        string `json:"request_id"`
 	ProjectID        string `json:"project_id"`

@@ -144,6 +144,12 @@ func runStart(args []string) {
 	var getUsageSummary func(context.Context) (server.UsageSummary, error)
 	var listUsageRecords func(context.Context, string, int) ([]server.UsageRecordRow, error)
 	var lookupAPIKey func(context.Context, string) (server.AuthLookupResult, error)
+	var listProjects func(context.Context) ([]server.ProjectInfo, error)
+	var createProject func(context.Context, string, string) error
+	var listAPIKeysAdmin func(context.Context) ([]server.APIKeyInfo, error)
+	var createAPIKey func(context.Context, server.APIKeyCreate) error
+	var revokeAPIKey func(context.Context, string) error
+	var recordAuditLog func(context.Context, server.AuditEvent) error
 	if cfg.Storage.Driver == "sqlite" {
 		store, err := sqlite.Open(cfg.Storage.DSN)
 		if err != nil {
@@ -215,6 +221,36 @@ func runStart(args []string) {
 			}
 			return server.AuthLookupResult{KeyID: k.ID, ProjectID: k.ProjectID, Revoked: strings.TrimSpace(k.RevokedAt) != "", ExpiresAt: k.ExpiresAt, Found: true}, nil
 		}
+		listProjects = func(ctx context.Context) ([]server.ProjectInfo, error) {
+			items, err := store.ListProjects(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]server.ProjectInfo, 0, len(items))
+			for _, p := range items {
+				out = append(out, server.ProjectInfo{ID: p.ID, Name: p.Name, CreatedAt: p.CreatedAt})
+			}
+			return out, nil
+		}
+		createProject = func(ctx context.Context, id, name string) error { return store.CreateProject(ctx, id, name) }
+		listAPIKeysAdmin = func(ctx context.Context) ([]server.APIKeyInfo, error) {
+			items, err := store.ListAPIKeys(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]server.APIKeyInfo, 0, len(items))
+			for _, k := range items {
+				out = append(out, server.APIKeyInfo{ID: k.ID, ProjectID: k.ProjectID, Name: k.Name, Prefix: k.Prefix, CreatedAt: k.CreatedAt, RevokedAt: k.RevokedAt, ExpiresAt: k.ExpiresAt})
+			}
+			return out, nil
+		}
+		createAPIKey = func(ctx context.Context, k server.APIKeyCreate) error {
+			return store.CreateAPIKey(ctx, sqlite.APIKey{ID: k.ID, ProjectID: k.ProjectID, Name: k.Name, Prefix: k.Prefix, KeyHash: k.KeyHash, ExpiresAt: k.ExpiresAt})
+		}
+		revokeAPIKey = func(ctx context.Context, id string) error { return store.RevokeAPIKey(ctx, id) }
+		recordAuditLog = func(ctx context.Context, e server.AuditEvent) error {
+			return store.RecordAuditLog(ctx, sqlite.AuditLog{ID: fmt.Sprintf("aud_%d", time.Now().UnixNano()), ActorType: e.ActorType, ActorID: e.ActorID, Action: e.Action, TargetType: e.TargetType, TargetID: e.TargetID, ProjectID: e.ProjectID, Metadata: e.MetadataJSON})
+		}
 	}
 
 	gw, err := gateway.New(cfg)
@@ -233,6 +269,12 @@ func runStart(args []string) {
 		GetUsageSummary:               getUsageSummary,
 		ListUsageRecords:              listUsageRecords,
 		LookupAPIKey:                  lookupAPIKey,
+		ListProjects:                  listProjects,
+		CreateProject:                 createProject,
+		ListAPIKeysAdmin:              listAPIKeysAdmin,
+		CreateAPIKey:                  createAPIKey,
+		RevokeAPIKey:                  revokeAPIKey,
+		RecordAuditLog:                recordAuditLog,
 		RateLimitRPM:                  cfg.Server.RateLimitRPM,
 		AuthEnabled:                   cfg.Auth.Enabled,
 		APIKeys:                       cfg.Auth.APIKeys,

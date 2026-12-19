@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -80,6 +81,41 @@ type AuthLookupResult struct {
 	ExpiresAt string
 }
 
+type ProjectInfo struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"created_at"`
+}
+
+type APIKeyInfo struct {
+	ID        string `json:"id"`
+	ProjectID string `json:"project_id"`
+	Name      string `json:"name"`
+	Prefix    string `json:"prefix"`
+	CreatedAt string `json:"created_at"`
+	RevokedAt string `json:"revoked_at,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
+type APIKeyCreate struct {
+	ID        string
+	ProjectID string
+	Name      string
+	Prefix    string
+	KeyHash   string
+	ExpiresAt string
+}
+
+type AuditEvent struct {
+	ActorType    string
+	ActorID      string
+	Action       string
+	TargetType   string
+	TargetID     string
+	ProjectID    string
+	MetadataJSON string
+}
+
 type Server struct {
 	gateway          *gateway.Service
 	log              *slog.Logger
@@ -90,6 +126,12 @@ type Server struct {
 	getUsageSummary  func(context.Context) (UsageSummary, error)
 	listUsageRecords func(context.Context, string, int) ([]UsageRecordRow, error)
 	lookupAPIKey     func(context.Context, string) (AuthLookupResult, error)
+	listProjects     func(context.Context) ([]ProjectInfo, error)
+	createProject    func(context.Context, string, string) error
+	listAPIKeysAdmin func(context.Context) ([]APIKeyInfo, error)
+	createAPIKey     func(context.Context, APIKeyCreate) error
+	revokeAPIKey     func(context.Context, string) error
+	recordAuditLog   func(context.Context, AuditEvent) error
 	rateLimiter      *rateLimiter
 	authEnabled      bool
 	apiKeys          map[string]struct{}
@@ -109,6 +151,12 @@ type Options struct {
 	GetUsageSummary               func(context.Context) (UsageSummary, error)
 	ListUsageRecords              func(context.Context, string, int) ([]UsageRecordRow, error)
 	LookupAPIKey                  func(context.Context, string) (AuthLookupResult, error)
+	ListProjects                  func(context.Context) ([]ProjectInfo, error)
+	CreateProject                 func(context.Context, string, string) error
+	ListAPIKeysAdmin              func(context.Context) ([]APIKeyInfo, error)
+	CreateAPIKey                  func(context.Context, APIKeyCreate) error
+	RevokeAPIKey                  func(context.Context, string) error
+	RecordAuditLog                func(context.Context, AuditEvent) error
 	RateLimitRPM                  int
 	AuthEnabled                   bool
 	APIKeys                       []string
@@ -127,7 +175,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 			keyMap[k] = struct{}{}
 		}
 	}
-	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken)}
+	s := &Server{gateway: gw, log: log, recordUsage: opts.RecordUsage, recordTrace: opts.RecordTrace, getTrace: opts.GetTrace, getUsageSummary: opts.GetUsageSummary, listUsageRecords: opts.ListUsageRecords, lookupAPIKey: opts.LookupAPIKey, listProjects: opts.ListProjects, createProject: opts.CreateProject, listAPIKeysAdmin: opts.ListAPIKeysAdmin, createAPIKey: opts.CreateAPIKey, revokeAPIKey: opts.RevokeAPIKey, recordAuditLog: opts.RecordAuditLog, rateLimiter: newRateLimiter(opts.RateLimitRPM), authEnabled: opts.AuthEnabled, apiKeys: keyMap, adminToken: strings.TrimSpace(opts.AdminToken)}
 	if opts.BudgetEnabled {
 		bt := budget.New()
 		// Global scope always exists when budgets are enabled; limit 0 means unlimited.
@@ -155,6 +203,12 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 	mux.HandleFunc("GET /v1/usage/export", s.handleUsageExport)
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	mux.HandleFunc("POST /v1/embeddings", s.handleEmbeddings)
+	mux.HandleFunc("GET /v1/admin/projects", s.handleAdminListProjects)
+	mux.HandleFunc("POST /v1/admin/projects", s.handleAdminCreateProject)
+	mux.HandleFunc("GET /v1/admin/keys", s.handleAdminListKeys)
+	mux.HandleFunc("POST /v1/admin/keys", s.handleAdminCreateKey)
+	mux.HandleFunc("POST /v1/admin/keys/{id}/revoke", s.handleAdminRevokeKey)
+	mux.HandleFunc("GET /v1/admin/audit-logs", s.handleAdminListAuditLogs)
 	if dist, err := fs.Sub(dashboard.Dist, "dist"); err == nil {
 		fileServer := http.FileServer(http.FS(dist))
 		mux.Handle("GET /dashboard/", http.StripPrefix("/dashboard/", fileServer))
@@ -799,4 +853,141 @@ func (s *Server) handleUsageExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": rows})
+}
+
+func (s *Server) audit(ctx context.Context, action, targetType, targetID, projectID string, meta map[string]any) {
+	if s.recordAuditLog == nil {
+		return
+	}
+	b, _ := json.Marshal(meta)
+	_ = s.recordAuditLog(ctx, AuditEvent{
+		ActorType:    "admin_token",
+		Action:       action,
+		TargetType:   targetType,
+		TargetID:     targetID,
+		ProjectID:    projectID,
+		MetadataJSON: string(b),
+	})
+}
+
+func (s *Server) handleAdminListProjects(w http.ResponseWriter, r *http.Request) {
+	if s.listProjects == nil {
+		writeAPIError(w, http.StatusNotImplemented, "not_implemented", "project store not configured")
+		return
+	}
+	items, err := s.listProjects(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to list projects")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": items})
+}
+
+func (s *Server) handleAdminCreateProject(w http.ResponseWriter, r *http.Request) {
+	if s.createProject == nil {
+		writeAPIError(w, http.StatusNotImplemented, "not_implemented", "project store not configured")
+		return
+	}
+	var req struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "invalid JSON body")
+		return
+	}
+	req.ID = strings.TrimSpace(req.ID)
+	req.Name = strings.TrimSpace(req.Name)
+	if req.ID == "" || req.Name == "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "id and name are required")
+		return
+	}
+	if err := s.createProject(r.Context(), req.ID, req.Name); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to create project")
+		return
+	}
+	s.audit(r.Context(), "project.create", "project", req.ID, req.ID, map[string]any{"name": req.Name})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": req.ID, "name": req.Name})
+}
+
+func (s *Server) handleAdminListKeys(w http.ResponseWriter, r *http.Request) {
+	if s.listAPIKeysAdmin == nil {
+		writeAPIError(w, http.StatusNotImplemented, "not_implemented", "key store not configured")
+		return
+	}
+	items, err := s.listAPIKeysAdmin(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to list keys")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": items})
+}
+
+func (s *Server) handleAdminCreateKey(w http.ResponseWriter, r *http.Request) {
+	if s.createAPIKey == nil || s.createProject == nil {
+		writeAPIError(w, http.StatusNotImplemented, "not_implemented", "key store not configured")
+		return
+	}
+	var req struct {
+		ProjectID string `json:"project_id"`
+		Name      string `json:"name"`
+		TTLHours  int    `json:"ttl_hours"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "invalid JSON body")
+		return
+	}
+	req.ProjectID = strings.TrimSpace(req.ProjectID)
+	req.Name = strings.TrimSpace(req.Name)
+	if req.ProjectID == "" || req.Name == "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "project_id and name are required")
+		return
+	}
+	if err := s.createProject(r.Context(), req.ProjectID, req.ProjectID); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to ensure project")
+		return
+	}
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to generate key")
+		return
+	}
+	secret := "aigw_" + hex.EncodeToString(raw)
+	sum := sha256.Sum256([]byte(secret))
+	hash := hex.EncodeToString(sum[:])
+	id := "key_" + hex.EncodeToString(raw[:8])
+	prefix := secret[:12]
+	expiresAt := ""
+	if req.TTLHours > 0 {
+		expiresAt = time.Now().UTC().Add(time.Duration(req.TTLHours) * time.Hour).Format("2006-01-02 15:04:05")
+	}
+	if err := s.createAPIKey(r.Context(), APIKeyCreate{ID: id, ProjectID: req.ProjectID, Name: req.Name, Prefix: prefix, KeyHash: hash, ExpiresAt: expiresAt}); err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to create key")
+		return
+	}
+	s.audit(r.Context(), "api_key.create", "api_key", id, req.ProjectID, map[string]any{"name": req.Name, "prefix": prefix, "expires_at": expiresAt})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "project_id": req.ProjectID, "name": req.Name, "prefix": prefix, "expires_at": expiresAt, "key": secret})
+}
+
+func (s *Server) handleAdminRevokeKey(w http.ResponseWriter, r *http.Request) {
+	if s.revokeAPIKey == nil {
+		writeAPIError(w, http.StatusNotImplemented, "not_implemented", "key store not configured")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "id is required")
+		return
+	}
+	if err := s.revokeAPIKey(r.Context(), id); err != nil {
+		writeAPIError(w, http.StatusNotFound, "not_found", "api key not found or already revoked")
+		return
+	}
+	s.audit(r.Context(), "api_key.revoke", "api_key", id, "", map[string]any{})
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "revoked": true})
+}
+
+func (s *Server) handleAdminListAuditLogs(w http.ResponseWriter, r *http.Request) {
+	// optional: list from store if wired via generic callback later; not wired yet
+	writeAPIError(w, http.StatusNotImplemented, "not_implemented", "audit log listing not configured")
 }
