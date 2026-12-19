@@ -18,6 +18,8 @@ import (
 	"github.com/ai-gateway/ai-gateway/internal/config"
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
 	"github.com/ai-gateway/ai-gateway/internal/limiter"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func newTestServer(t *testing.T) *Server {
@@ -1247,5 +1249,40 @@ func TestConcurrencyLimitDeniedByLimiter(t *testing.T) {
 	}
 	if !strings.Contains(errObj["message"].(string), "concurrency limit exceeded") {
 		t.Fatalf("msg=%v", errObj["message"])
+	}
+}
+
+func TestChatCompletionCreatesSpan(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, Tracer: tp.Tracer("test")})
+
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	spans := exporter.GetSpans()
+	found := false
+	for _, sp := range spans {
+		if sp.Name == "gateway.chat_completions" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected gateway.chat_completions span, got %d spans", len(spans))
 	}
 }

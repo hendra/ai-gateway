@@ -87,7 +87,8 @@ Branch: `main`
 - Added OTEL config validation/defaults (`telemetry.otel.*`) and updated `configs/config.example.yaml`.
 - Wired telemetry init/shutdown in `cmd/ai-gateway/main.go` and passed tracer into server.
 - Added minimal request-span instrumentation for chat completions and embeddings handlers (model/stream/provider/outcome attributes, no prompt/key payloads).
-- Verification (this continuation): `CGO_ENABLED=0 /usr/local/go/bin/gofmt -w ...` (touched Go files), `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` passed, `CGO_ENABLED=0 /usr/local/go/bin/go test ./...` passed.
+- Added server span test (`TestChatCompletionCreatesSpan`) using in-memory OTEL exporter.
+- Verification (this continuation): `CGO_ENABLED=0 /usr/local/go/bin/gofmt -w ...` (touched Go files), `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` passed, `CGO_ENABLED=0 /usr/local/go/bin/go test ./...` passed, `CGO_ENABLED=0 /usr/local/go/bin/go test ./internal/server -run TestChatCompletionCreatesSpan -count=1` passed.
 
 ## Exact next implementation task
 
