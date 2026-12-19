@@ -11,9 +11,10 @@ coverage.html
 
 # Frontend
 node_modules/
-/apps/dashboard/dist/
 /apps/docs/dist/
 /apps/docs/.astro/
+/apps/marketing/dist/
+/apps/marketing/.astro/
 
 # Env / secrets
 .env

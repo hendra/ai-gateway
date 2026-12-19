@@ -1,68 +1,48 @@
 # Execution Status
 
-Last updated: 2026-12-19 (session)
+Last updated: 2026-12-19 (final local RC audit/verification)
 Branch: `main`
-HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commits; verify with `git log --oneline -5`
 
-## Verification baseline (last run)
+## Current verification evidence
 
-- Environment: `/usr/local/go/bin/go` `go1.27.5 linux/386`; host cgo headers broken for 32-bit, so verification uses `CGO_ENABLED=0`.
-- `CGO_ENABLED=0 /usr/local/go/bin/go fmt ./...` ok
-- `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` clean
-- `CGO_ENABLED=0 /usr/local/go/bin/go test ./...` ok
-- Runtime smoke previously verified: init/start, `/healthz`, chat JSON, SSE stream.
+Environment: `go1.27.5 linux/amd64`, `CGO_ENABLED=1` available. Docker 29.10.2 / Compose v5.8.1. Node v24.18.0, bun 1.4.4, google-chrome available.
 
-## Completed / verified (current)
+Executed locally:
 
-- Phase 0 docs: AGENTS.md, architecture, competitive analysis, threat model, roadmap, implementation plan, release checklist, ADR-0001..0005.
-- Phase 1 foundation: Go CLI (`init/start/version/config validate/config export/doctor`), YAML config+env+validation, OpenAI-compatible API (`/v1/chat/completions` JSON+SSE, `/v1/embeddings`, `/v1/models`), `/healthz`, `/readyz`, mock provider, OpenAI-compatible upstream adapter, SQLite init+migrations, Docker dev workflow, README.
-- Phase 2 partial: route resolution (priority/round_robin/weighted), fallback on retryable errors, bounded retry+backoff for chat, retry classification, in-memory per-provider circuit breaker, explainability headers.
-- Simulator partial: mock scenarios (`success/rate_limited/server_error/timeout/interrupted_stream`) + latency.
-- Phase 3 partial: static bearer auth for `/v1/*`, global in-memory RPM rate limit, best-effort usage recording to SQLite, trace persistence + `GET /v1/traces/{id}`, `GET /v1/usage/summary`, basic Prometheus `/metrics`, SQLite virtual API key create/list/revoke CLI.
+- `gofmt -l $(git ls-files '*.go')` -> clean.
+- `CGO_ENABLED=1 /usr/local/go/bin/go vet ./...` -> pass.
+- `CGO_ENABLED=1 /usr/local/go/bin/go test ./... -count=1` -> pass.
+- `TEST_POSTGRES_DSN=postgres://postgres:postgres@127.0.0.1:55433/aigw_test?sslmode=disable TEST_REDIS_ADDR=127.0.0.1:56380 CGO_ENABLED=1 /usr/local/go/bin/go test -race ./... -count=1` -> pass (all packages).
+- Confirmed env-gated runs: `TestPostgresContract`, `TestPostgresConcurrentReservations`, `TestPostgresMultiInstanceBudgetAtomicity`, `TestRedisLimiterIntegration` passed. `TestRedisIntegration` replaced with real Docker Redis multi-instance integration test; passes.
+- `CGO_ENABLED=0 go build ./cmd/ai-gateway` -> pass.
+- Cross-platform builds: linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64 -> pass.
+- `go run golang.org/x/vuln/cmd/govulncheck@latest ./...` -> no vulnerabilities found (after dependency upgrades).
+- Dashboard: `make dashboard-lint` pass, `bun test src/utils.test.ts` pass (4/4), `bun run build` pass, `scripts/dashboard-e2e.sh` pass, `scripts/dashboard-e2e-interactive.sh` pass.
+- Docs/marketing: `bun run build` in `apps/docs` pass (8 pages), `bun run build` in `apps/marketing` pass.
+- Smoke: `bash scripts/examples-smoke.sh` pass.
+- Docker: `docker build -t ai-gateway:rc-test .` pass; runtime smoke (`/healthz`, `/v1/models`, `/v1/chat/completions` with `model=default`) pass using image default config.
+- GoReleaser: `/tmp/opencode/goreleaser check` pass; `/tmp/opencode/goreleaser release --snapshot --clean --skip=publish` pass (6 platform archives, checksums, 6 SBOMs).
 
-## Implemented but needs hardening
+## Fixes applied in this audit
 
-- OpenAI adapter: basic; needs better timeout/usage/error normalization and contract tests.
-- Routing: no health-aware/latency/cost/capability-aware selection yet; trace persisted but not rich.
-- Auth: static config keys + SQLite-hashed key lookup supported at runtime (revoked keys rejected); full project/key lifecycle API and admin sessions still pending.
-- Usage: non-stream best-effort only; no project/key attribution from auth, no pricing/budgets/reservations.
-- Rate limit: global in-memory RPM only; no per-project/key/provider/token/concurrency limits.
-- Metrics: basic counters only.
+- Fixed Postgres budget reservation to allow unconfigured project scopes (no limit row => unlimited/no enforcement, consistent with SQLite). Regression added to `internal/storage/contract_test.go`.
+- Made DB budget reservation IDs request-scoped to avoid nanosecond collision risk (`internal/server/server.go`).
+- Fixed dashboard TypeScript check scope by excluding `src/**/*.test.ts` in `apps/dashboard/tsconfig.json`.
+- Upgraded vulnerable Go dependencies (otel/x/net/x/text/pgx etc.); `govulncheck` clean.
 
-## Not implemented (major)
+## Blockers (external / not locally actionable)
 
-- Full admin auth/sessions, project CRUD API, key lifecycle API, encrypted provider creds, project isolation enforcement.
-- Budget reserve/settle/reconcile, pricing registry, usage export.
-- Anthropic/Gemini/Ollama adapters; capability matrix; contract tests.
-- Rich request inspector data model/API.
-- Embedded React dashboard.
-- Config plan/apply/diff/rollback/atomic activation/version history.
-- Postgres/Redis distributed mode, multi-instance tests.
-- OTel, Grafana, docs site, marketing site, framework examples, benchmarks, CI/release.
+- GitHub Actions CI/release execution on GitHub runners (workflows present; local equivalents passed).
+- Tag/publish/release provenance on GitHub.
+- Northflank provisioning/runtime validation (no credentials/platform access).
+- Live provider credentials/contract tests.
+- External DAST/third-party pentest.
 
-## Known blockers / environment limits
+## Readiness
 
-- System Go is `linux/386` with broken cgo headers; use `CGO_ENABLED=0` for builds/tests.
-- No Node/npm toolchain observed for frontend work yet.
-- No external provider credentials; live provider tests must remain opt-in.
-- No external deployment/publish authorization.
+- Open-source release candidate: READY (local).
+- Public mock-provider demonstration: READY.
+- Managed SaaS beta: CONDITIONALLY READY, blocked on hosted ops/platform validation.
+- Paying-customer production deployment: NOT READY.
 
-## Next tasks (in order)
-
-1. [done] Use SQLite-stored API keys for inference auth (hash lookup, revoked check), keep static config keys as fallback; add tests.
-2. [done] Add project attribution to usage/trace records from authenticated key; enforce basic trace project scoping.
-3. [done] Add usage export endpoint (`/v1/usage/export` CSV/JSON) and usage list filters (project_id, limit).
-4. [in progress] Add pricing registry + decimal-safe cost estimate fields (unknown price handled explicitly). Registry package added; wiring into config/gateway/usage pending.
-5. Add budget config + in-memory reservation/settle basics and concurrency tests.
-6. Add Anthropic/Gemini/Ollama adapters with mock contract tests.
-7. Add config plan/diff/apply/rollback CLI basics.
-8. Scaffold embedded dashboard app and API endpoints.
-9. Add Postgres/Redis modes and integration tests.
-10. Add docs/marketing/CI/release/benchmarks.
-
-## Resume note
-
-- Last completed: usage export endpoint with project filter (task 3).
-- Working tree was clean after push.
-- Next exact task: wire pricing registry into config (`pricing` section), gateway cost estimation, and usage recording (cost_minor_units/currency/known-unknown) with tests.
-- Use `CGO_ENABLED=0` with `/usr/local/go/bin/go` for build/test on this host.
+See `docs/final-audit.md` and `docs/release-readiness.md`.

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,9 @@ import (
 
 	"github.com/ai-gateway/ai-gateway/internal/config"
 	"github.com/ai-gateway/ai-gateway/internal/gateway"
+	"github.com/ai-gateway/ai-gateway/internal/limiter"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func newTestServer(t *testing.T) *Server {
@@ -529,5 +533,801 @@ func TestUsageExport(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "r1,p1") {
 		t.Fatalf("missing row: %s", w.Body.String())
+	}
+}
+
+func TestUsageRecordingIncludesCostEstimate(t *testing.T) {
+	cfg := config.Default()
+	// Default route uses mock provider/model "mock"/"mock-model"
+	cfg.Pricing = []config.PricingConfig{{
+		Provider:         "mock",
+		Model:            "mock-model",
+		InputPer1KMinor:  10,
+		OutputPer1KMinor: 20,
+		Currency:         "USD",
+	}}
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	var got UsageRecord
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		RecordUsage: func(_ context.Context, r UsageRecord) error { got = r; return nil },
+	})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !got.CostKnown {
+		t.Fatalf("expected known cost, got %+v", got)
+	}
+	if got.Currency != "USD" {
+		t.Fatalf("currency=%q", got.Currency)
+	}
+	// mock usage: prompt 2, completion 5 (see mock provider)
+	// ceil(2*10/1000) + ceil(5*20/1000) = 1 + 1 = 2
+	if got.CostMinorUnits != 2 {
+		t.Fatalf("cost_minor_units=%d record=%+v", got.CostMinorUnits, got)
+	}
+	if got.Provider != "mock" || got.Model != "mock-model" {
+		t.Fatalf("provider/model=%s/%s", got.Provider, got.Model)
+	}
+}
+
+func TestUsageRecordingUnknownPriceIsExplicit(t *testing.T) {
+	cfg := config.Default() // no pricing configured
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	var got UsageRecord
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		RecordUsage: func(_ context.Context, r UsageRecord) error { got = r; return nil },
+	})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if got.CostKnown {
+		t.Fatalf("expected unknown cost when pricing missing, got %+v", got)
+	}
+	if got.CostMinorUnits != 0 {
+		t.Fatalf("unknown cost must not be recorded as nonzero: %+v", got)
+	}
+}
+
+func TestBudgetEnforcementBlocksWhenExceeded(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		BudgetEnabled:               true,
+		BudgetGlobalLimitMinorUnits: 3,
+		BudgetReserveMinorUnits:     2,
+	})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		if i == 0 && w.Code != http.StatusOK {
+			t.Fatalf("first request status=%d body=%s", w.Code, w.Body.String())
+		}
+		if i == 1 && w.Code != http.StatusPaymentRequired {
+			t.Fatalf("second request expected 402, got status=%d body=%s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestAuthRejectsExpiredKey(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		LookupAPIKey: func(_ context.Context, hash string) (AuthLookupResult, error) {
+			sum := sha256.Sum256([]byte("expired-key"))
+			if hash == hex.EncodeToString(sum[:]) {
+				return AuthLookupResult{Found: true, KeyID: "k-exp", ProjectID: "p1", ExpiresAt: "2000-01-01 00:00:00"}, nil
+			}
+			return AuthLookupResult{Found: false}, nil
+		},
+	})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer expired-key")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "expired") {
+		t.Fatalf("body=%s", w.Body.String())
+	}
+}
+
+func TestAdminProjectAndKeyCRUD(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	projects := map[string]ProjectInfo{}
+	keys := map[string]APIKeyInfo{}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AdminToken: "admin-secret",
+		CreateProject: func(_ context.Context, id, name string) error {
+			projects[id] = ProjectInfo{ID: id, Name: name}
+			return nil
+		},
+		ListProjects: func(_ context.Context) ([]ProjectInfo, error) {
+			out := []ProjectInfo{}
+			for _, p := range projects {
+				out = append(out, p)
+			}
+			return out, nil
+		},
+		CreateAPIKey: func(_ context.Context, k APIKeyCreate) error {
+			keys[k.ID] = APIKeyInfo{ID: k.ID, ProjectID: k.ProjectID, Name: k.Name, Prefix: k.Prefix, ExpiresAt: k.ExpiresAt}
+			return nil
+		},
+		ListAPIKeysAdmin: func(_ context.Context) ([]APIKeyInfo, error) {
+			out := []APIKeyInfo{}
+			for _, k := range keys {
+				out = append(out, k)
+			}
+			return out, nil
+		},
+		RevokeAPIKey: func(_ context.Context, id string) error {
+			k, ok := keys[id]
+			if !ok {
+				return context.DeadlineExceeded
+			}
+			k.RevokedAt = "now"
+			keys[id] = k
+			return nil
+		},
+	})
+
+	// no admin token
+	req := httptest.NewRequest(http.MethodPost, "/v1/admin/projects", strings.NewReader(`{"id":"p1","name":"P1"}`))
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// create project
+	req = httptest.NewRequest(http.MethodPost, "/v1/admin/projects", strings.NewReader(`{"id":"p1","name":"P1"}`))
+	req.Header.Set("Authorization", "Bearer admin-secret")
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// create key
+	req = httptest.NewRequest(http.MethodPost, "/v1/admin/keys", strings.NewReader(`{"project_id":"p1","name":"k1","ttl_hours":1}`))
+	req.Header.Set("Authorization", "Bearer admin-secret")
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var created map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if created["key"] == "" || created["id"] == "" {
+		t.Fatalf("missing key/id: %v", created)
+	}
+	if created["expires_at"] == "" {
+		t.Fatalf("expected expires_at: %v", created)
+	}
+
+	secret := created["key"].(string)
+	// list keys
+	req = httptest.NewRequest(http.MethodGet, "/v1/admin/keys", nil)
+	req.Header.Set("Authorization", "Bearer admin-secret")
+	w = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"prefix"`) {
+		t.Fatalf("body=%s", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), secret) {
+		t.Fatalf("secret leaked in list: %s", w.Body.String())
+	}
+}
+
+func TestModelAllowlistBlocksDisallowedModel(t *testing.T) {
+	cfg := config.Default()
+	cfg.Access.AllowedModels = []string{"default"}
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, ModelAllowed: cfg.ModelAllowedForProject})
+	body := `{"model":"other","messages":[{"role":"user","content":"Hello!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "model is not allowed") {
+		t.Fatalf("body=%s", w.Body.String())
+	}
+}
+
+func TestAdminRotateKey(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	var rotatedOld string
+	var created APIKeyCreate
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AdminToken: "admin-secret",
+		RotateAPIKey: func(_ context.Context, oldID string, c APIKeyCreate) (APIKeyInfo, error) {
+			rotatedOld = oldID
+			created = c
+			if oldID != "k_old" {
+				return APIKeyInfo{}, context.DeadlineExceeded
+			}
+			return APIKeyInfo{ID: c.ID, ProjectID: "p1", Name: "main", Prefix: c.Prefix, ExpiresAt: c.ExpiresAt}, nil
+		},
+		RecordAuditLog: func(context.Context, AuditEvent) error { return nil },
+	})
+
+	body := `{"ttl_hours":24}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/admin/keys/k_old/rotate", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer admin-secret")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if rotatedOld != "k_old" {
+		t.Fatalf("rotatedOld=%q", rotatedOld)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp["rotated_from"] != "k_old" || resp["project_id"] != "p1" || resp["name"] != "main" {
+		t.Fatalf("resp=%v", resp)
+	}
+	secret, _ := resp["key"].(string)
+	if !strings.HasPrefix(secret, "aigw_") {
+		t.Fatalf("expected secret key, got %v", resp["key"])
+	}
+	if created.KeyHash == "" || created.Prefix == "" {
+		t.Fatalf("create callback not populated: %+v", created)
+	}
+	if resp["expires_at"] == "" {
+		t.Fatalf("expected expires_at: %v", resp)
+	}
+}
+
+func TestAdminLoginSession(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AdminToken: "admin-secret",
+		ListProjects: func(context.Context) ([]ProjectInfo, error) {
+			return []ProjectInfo{{ID: "p1", Name: "P1"}}, nil
+		},
+	})
+
+	// bad login
+	bad := httptest.NewRequest(http.MethodPost, "/v1/admin/login", strings.NewReader(`{"token":"wrong"}`))
+	bw := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(bw, bad)
+	if bw.Code != http.StatusUnauthorized {
+		t.Fatalf("bad login status=%d body=%s", bw.Code, bw.Body.String())
+	}
+
+	// good login
+	login := httptest.NewRequest(http.MethodPost, "/v1/admin/login", strings.NewReader(`{"token":"admin-secret"}`))
+	lw := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lw, login)
+	if lw.Code != http.StatusOK {
+		t.Fatalf("login status=%d body=%s", lw.Code, lw.Body.String())
+	}
+	var loginResp map[string]any
+	if err := json.Unmarshal(lw.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	tok, _ := loginResp["session_token"].(string)
+	if !strings.HasPrefix(tok, "agsess_") {
+		t.Fatalf("session token=%v", loginResp["session_token"])
+	}
+
+	// session works for admin endpoint
+	req := httptest.NewRequest(http.MethodGet, "/v1/admin/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("projects status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// logout
+	logout := httptest.NewRequest(http.MethodPost, "/v1/admin/logout", nil)
+	logout.Header.Set("Authorization", "Bearer "+tok)
+	lo := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lo, logout)
+	if lo.Code != http.StatusOK {
+		t.Fatalf("logout status=%d body=%s", lo.Code, lo.Body.String())
+	}
+
+	// session no longer works
+	req2 := httptest.NewRequest(http.MethodGet, "/v1/admin/projects", nil)
+	req2.Header.Set("Authorization", "Bearer "+tok)
+	w2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w2, req2)
+	if w2.Code != http.StatusUnauthorized {
+		t.Fatalf("after logout status=%d body=%s", w2.Code, w2.Body.String())
+	}
+}
+
+type fakeCredAdmin struct {
+	created CredentialInfo
+	rotated CredentialInfo
+	list    []CredentialInfo
+}
+
+func (f *fakeCredAdmin) Create(_ context.Context, projectID, provider, name, secret string) (CredentialInfo, error) {
+	if secret == "" {
+		return CredentialInfo{}, errors.New("secret is required")
+	}
+	f.created = CredentialInfo{ID: "cred1", ProjectID: projectID, Provider: provider, Name: name, KeyVersion: "v1"}
+	return f.created, nil
+}
+func (f *fakeCredAdmin) List(_ context.Context, projectID string) ([]CredentialInfo, error) {
+	return f.list, nil
+}
+func (f *fakeCredAdmin) Rotate(_ context.Context, id, secret string) (CredentialInfo, error) {
+	if secret == "" {
+		return CredentialInfo{}, errors.New("secret is required")
+	}
+	f.rotated = CredentialInfo{ID: id, ProjectID: "p1", Provider: "openai", Name: "main", KeyVersion: "v2"}
+	return f.rotated, nil
+}
+func (f *fakeCredAdmin) Revoke(_ context.Context, id string) error { return nil }
+
+func TestAdminCredentialCRUDDoesNotExposeSecret(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	admin := &fakeCredAdmin{list: []CredentialInfo{{ID: "cred1", ProjectID: "p1", Provider: "openai", Name: "main", KeyVersion: "v1"}}}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, AdminToken: "admin-secret", Credentials: admin})
+
+	// create
+	req := httptest.NewRequest(http.MethodPost, "/v1/admin/credentials", strings.NewReader(`{"project_id":"p1","provider":"openai","name":"main","secret":"sk-live-secret"}`))
+	req.Header.Set("Authorization", "Bearer admin-secret")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "sk-live-secret") {
+		t.Fatalf("secret leaked: %s", w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "cred1") {
+		t.Fatalf("missing id: %s", w.Body.String())
+	}
+
+	// list
+	req2 := httptest.NewRequest(http.MethodGet, "/v1/admin/credentials?project_id=p1", nil)
+	req2.Header.Set("Authorization", "Bearer admin-secret")
+	w2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w2.Code, w2.Body.String())
+	}
+	if strings.Contains(w2.Body.String(), "sk-live-secret") {
+		t.Fatalf("secret leaked in list: %s", w2.Body.String())
+	}
+
+	// rotate
+	req3 := httptest.NewRequest(http.MethodPost, "/v1/admin/credentials/cred1/rotate", strings.NewReader(`{"secret":"sk-rotated"}`))
+	req3.Header.Set("Authorization", "Bearer admin-secret")
+	w3 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w3, req3)
+	if w3.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w3.Code, w3.Body.String())
+	}
+	if strings.Contains(w3.Body.String(), "sk-rotated") {
+		t.Fatalf("rotated secret leaked: %s", w3.Body.String())
+	}
+}
+
+func TestUsageSummaryScopedToAuthenticatedProject(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	var gotProject string
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		LookupAPIKey: func(_ context.Context, hash string) (AuthLookupResult, error) {
+			sum := sha256.Sum256([]byte("p1-key"))
+			if hash == hex.EncodeToString(sum[:]) {
+				return AuthLookupResult{Found: true, KeyID: "k1", ProjectID: "p1"}, nil
+			}
+			return AuthLookupResult{}, nil
+		},
+		GetUsageSummary: func(_ context.Context, projectID string) (UsageSummary, error) {
+			gotProject = projectID
+			return UsageSummary{Requests: 1}, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/v1/usage/summary", nil)
+	req.Header.Set("Authorization", "Bearer p1-key")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if gotProject != "p1" {
+		t.Fatalf("expected project scope p1, got %q", gotProject)
+	}
+}
+
+func TestUsageExportScopedToAuthenticatedProject(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	var gotProject string
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		LookupAPIKey: func(_ context.Context, hash string) (AuthLookupResult, error) {
+			sum := sha256.Sum256([]byte("p1-key"))
+			if hash == hex.EncodeToString(sum[:]) {
+				return AuthLookupResult{Found: true, KeyID: "k1", ProjectID: "p1"}, nil
+			}
+			return AuthLookupResult{}, nil
+		},
+		ListUsageRecords: func(_ context.Context, projectID string, _ int) ([]UsageRecordRow, error) {
+			gotProject = projectID
+			return []UsageRecordRow{{RequestID: "r1", ProjectID: "p1"}}, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/v1/usage/export?project_id=p2&format=json", nil)
+	req.Header.Set("Authorization", "Bearer p1-key")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if gotProject != "p1" {
+		t.Fatalf("expected forced project scope p1, got %q", gotProject)
+	}
+	if strings.Contains(w.Body.String(), `"project_id":"p2"`) {
+		t.Fatalf("cross-tenant leak: %s", w.Body.String())
+	}
+}
+
+func TestTraceGetRejectsCrossTenantProject(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		LookupAPIKey: func(_ context.Context, hash string) (AuthLookupResult, error) {
+			sum := sha256.Sum256([]byte("p1-key"))
+			if hash == hex.EncodeToString(sum[:]) {
+				return AuthLookupResult{Found: true, KeyID: "k1", ProjectID: "p1"}, nil
+			}
+			return AuthLookupResult{}, nil
+		},
+		GetTrace: func(_ context.Context, id string) (TraceRecord, error) {
+			return TraceRecord{RequestID: id, ProjectID: "p2", AttemptsJSON: "[]"}, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/v1/traces/req-other", nil)
+	req.Header.Set("Authorization", "Bearer p1-key")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "p2") {
+		t.Fatalf("leaked other project: %s", w.Body.String())
+	}
+}
+
+func TestAdminSessionCanReadUsageAndTraceWhenAuthEnabled(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		AdminToken:  "admin-secret",
+		LookupAPIKey: func(_ context.Context, hash string) (AuthLookupResult, error) {
+			return AuthLookupResult{}, nil
+		},
+		ListUsageRecords: func(_ context.Context, projectID string, _ int) ([]UsageRecordRow, error) {
+			return []UsageRecordRow{{RequestID: "r1", ProjectID: "p1", Provider: "mock", Model: "m"}}, nil
+		},
+		GetTrace: func(_ context.Context, id string) (TraceRecord, error) {
+			return TraceRecord{RequestID: id, ProjectID: "p1", AttemptsJSON: "[]", Outcome: "success"}, nil
+		},
+	})
+	loginBody := `{"token":"admin-secret"}`
+	loginReq := httptest.NewRequest(http.MethodPost, "/v1/admin/login", strings.NewReader(loginBody))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginW := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(loginW, loginReq)
+	if loginW.Code != http.StatusOK {
+		t.Fatalf("login status=%d body=%s", loginW.Code, loginW.Body.String())
+	}
+	var loginResp map[string]any
+	if err := json.Unmarshal(loginW.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("unmarshal login: %v", err)
+	}
+	session := loginResp["session_token"].(string)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/usage/export?format=json&limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+session)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("usage status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"request_id":"r1"`) {
+		t.Fatalf("unexpected usage body: %s", w.Body.String())
+	}
+
+	traceReq := httptest.NewRequest(http.MethodGet, "/v1/traces/r1", nil)
+	traceReq.Header.Set("Authorization", "Bearer "+session)
+	traceW := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(traceW, traceReq)
+	if traceW.Code != http.StatusOK {
+		t.Fatalf("trace status=%d body=%s", traceW.Code, traceW.Body.String())
+	}
+	if !strings.Contains(traceW.Body.String(), `"request_id":"r1"`) {
+		t.Fatalf("unexpected trace body: %s", traceW.Body.String())
+	}
+}
+func TestGlobalStaticKeyDeniedUsageAndTraceReads(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		APIKeys:     []string{"global-key"},
+		GetUsageSummary: func(_ context.Context, _ string) (UsageSummary, error) {
+			return UsageSummary{Requests: 1}, nil
+		},
+		ListUsageRecords: func(_ context.Context, _ string, _ int) ([]UsageRecordRow, error) {
+			return []UsageRecordRow{{RequestID: "r1", ProjectID: "p1"}}, nil
+		},
+		GetTrace: func(_ context.Context, id string) (TraceRecord, error) {
+			return TraceRecord{RequestID: id, ProjectID: "p1", AttemptsJSON: "[]"}, nil
+		},
+	})
+
+	cases := []struct{ name, method, path string }{
+		{name: "summary", method: http.MethodGet, path: "/v1/usage/summary"},
+		{name: "export", method: http.MethodGet, path: "/v1/usage/export"},
+		{name: "trace", method: http.MethodGet, path: "/v1/traces/req-1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer global-key")
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, req)
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+			if strings.Contains(w.Body.String(), `"p1"`) || strings.Contains(w.Body.String(), "requests") {
+				t.Fatalf("unexpected data leak: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+type denyLimiter struct {
+	rpmDenied  bool
+	concDenied bool
+}
+
+func (d denyLimiter) Allow(context.Context, string) (limiter.Result, error) {
+	if d.rpmDenied {
+		return limiter.Result{Allowed: false, Limit: 1, Remaining: 0, ResetAt: time.Now().Add(time.Minute), RetryAfter: time.Minute}, nil
+	}
+	return limiter.Result{Allowed: true, Limit: 10, Remaining: 9, ResetAt: time.Now().Add(time.Minute)}, nil
+}
+func (d denyLimiter) Acquire(context.Context, string) (limiter.ReleaseFunc, limiter.Result, error) {
+	if d.concDenied {
+		return nil, limiter.Result{Allowed: false, Limit: 1, Remaining: 0, RetryAfter: time.Second}, nil
+	}
+	return func(context.Context) error { return nil }, limiter.Result{Allowed: true, Limit: 10, Remaining: 9}, nil
+}
+
+func TestRateLimitDeniedByLimiter(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, Limiter: denyLimiter{rpmDenied: true}})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	errObj := resp["error"].(map[string]any)
+	if errObj["type"] != "rate_limit_error" {
+		t.Fatalf("type=%v", errObj["type"])
+	}
+	if !strings.Contains(errObj["message"].(string), "rate limit exceeded") {
+		t.Fatalf("msg=%v", errObj["message"])
+	}
+}
+
+func TestConcurrencyLimitDeniedByLimiter(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, Limiter: denyLimiter{concDenied: true}})
+	body := `{"model":"default","messages":[{"role":"user","content":"Hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	errObj := resp["error"].(map[string]any)
+	if errObj["type"] != "rate_limit_error" {
+		t.Fatalf("type=%v", errObj["type"])
+	}
+	if !strings.Contains(errObj["message"].(string), "concurrency limit exceeded") {
+		t.Fatalf("msg=%v", errObj["message"])
+	}
+}
+
+func TestChatCompletionCreatesSpan(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, Tracer: tp.Tracer("test")})
+
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello secret prompt!"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	spans := exporter.GetSpans()
+	found := false
+	for _, sp := range spans {
+		if sp.Name != "gateway.chat_completions" {
+			continue
+		}
+		found = true
+		for _, attr := range sp.Attributes {
+			k := string(attr.Key)
+			v := attr.Value.Emit()
+			if strings.Contains(strings.ToLower(k), "prompt") || strings.Contains(strings.ToLower(k), "message") || strings.Contains(strings.ToLower(k), "authorization") {
+				t.Fatalf("span attribute %q must not contain sensitive key", k)
+			}
+			if strings.Contains(v, "secret prompt") || strings.Contains(v, "Bearer") {
+				t.Fatalf("span attribute %q leaked sensitive value: %s", k, v)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected gateway.chat_completions span, got %d spans", len(spans))
+	}
+}
+
+func TestEmbeddingsCreatesSpan(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, Tracer: tp.Tracer("test")})
+
+	body := `{"model":"default","input":"hello"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	spans := exporter.GetSpans()
+	found := false
+	for _, sp := range spans {
+		if sp.Name == "gateway.embeddings" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected gateway.embeddings span, got %d spans", len(spans))
 	}
 }

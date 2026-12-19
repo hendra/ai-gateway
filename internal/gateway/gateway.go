@@ -9,8 +9,12 @@ import (
 	"time"
 
 	"github.com/ai-gateway/ai-gateway/internal/config"
+	"github.com/ai-gateway/ai-gateway/internal/pricing"
 	"github.com/ai-gateway/ai-gateway/internal/providers"
+	"github.com/ai-gateway/ai-gateway/internal/providers/anthropic"
+	"github.com/ai-gateway/ai-gateway/internal/providers/gemini"
 	"github.com/ai-gateway/ai-gateway/internal/providers/mock"
+	"github.com/ai-gateway/ai-gateway/internal/providers/ollama"
 	"github.com/ai-gateway/ai-gateway/internal/providers/openai"
 	"github.com/ai-gateway/ai-gateway/internal/resilience"
 	"github.com/ai-gateway/ai-gateway/internal/routing"
@@ -28,19 +32,41 @@ type ResultMeta struct {
 	Attempts []Attempt
 }
 
+type CredentialResolver interface {
+	ResolveProviderCredential(ctx context.Context, projectID, providerName string) (string, bool, error)
+}
+
 type Service struct {
-	cfg       config.Config
-	router    *routing.Router
-	providers map[string]providers.Provider
-	breakers  map[string]*resilience.CircuitBreaker
+	cfg                    config.Config
+	router                 *routing.Router
+	providers              map[string]providers.Provider
+	breakers               map[string]*resilience.CircuitBreaker
+	pricing                *pricing.Registry
+	credentialResolver     CredentialResolver
+	allowGlobalCredentials bool
 }
 
 func New(cfg config.Config) (*Service, error) {
+	allowGlobal := true
+	if cfg.Security.AllowGlobalProviderCredentials != nil {
+		allowGlobal = *cfg.Security.AllowGlobalProviderCredentials
+	}
 	svc := &Service{
-		cfg:       cfg,
-		router:    routing.New(cfg.Routes),
-		providers: map[string]providers.Provider{},
-		breakers:  map[string]*resilience.CircuitBreaker{},
+		cfg:                    cfg,
+		router:                 routing.New(cfg.Routes),
+		providers:              map[string]providers.Provider{},
+		breakers:               map[string]*resilience.CircuitBreaker{},
+		pricing:                pricing.New(),
+		allowGlobalCredentials: allowGlobal,
+	}
+	for _, p := range cfg.Pricing {
+		svc.pricing.Set(pricing.ModelPrice{
+			Provider:         p.Provider,
+			Model:            p.Model,
+			InputPer1KMinor:  pricing.MoneyMinor(p.InputPer1KMinor),
+			OutputPer1KMinor: pricing.MoneyMinor(p.OutputPer1KMinor),
+			Currency:         p.Currency,
+		})
 	}
 	for name, p := range cfg.Providers {
 		switch p.Type {
@@ -53,6 +79,12 @@ func New(cfg config.Config) (*Service, error) {
 			svc.providers[name] = mock.NewWithScenario(name, model, p.Scenario, latency)
 		case "openai", "compatible":
 			svc.providers[name] = openai.New(name, p.BaseURL, p.APIKey)
+		case "anthropic":
+			svc.providers[name] = anthropic.New(name, p.BaseURL, p.APIKey)
+		case "gemini":
+			svc.providers[name] = gemini.New(name, p.BaseURL, p.APIKey)
+		case "ollama":
+			svc.providers[name] = ollama.New(name, p.BaseURL)
 		default:
 			// unsupported types are rejected by config validation
 		}
@@ -61,7 +93,58 @@ func New(cfg config.Config) (*Service, error) {
 	return svc, nil
 }
 
-func (s *Service) ChatCompletion(ctx context.Context, req providers.ChatRequest) (providers.ChatResponse, ResultMeta, error) {
+func (s *Service) SetCredentialResolver(r CredentialResolver) { s.credentialResolver = r }
+
+func (s *Service) providerForRequest(ctx context.Context, providerName, projectID string) (providers.Provider, error) {
+	p, ok := s.cfg.Providers[providerName]
+	if !ok {
+		return nil, fmt.Errorf("provider %q is not configured", providerName)
+	}
+	if s.credentialResolver != nil && strings.TrimSpace(projectID) != "" {
+		secret, found, err := s.credentialResolver.ResolveProviderCredential(ctx, projectID, providerName)
+		if err != nil {
+			return nil, fmt.Errorf("provider credential resolution failed for %q", providerName)
+		}
+		if found {
+			return s.buildProvider(providerName, p, secret)
+		}
+		if !s.allowGlobalCredentials {
+			return nil, fmt.Errorf("no project credential configured for provider %q", providerName)
+		}
+	}
+	if !s.allowGlobalCredentials && strings.TrimSpace(projectID) != "" && s.credentialResolver != nil {
+		return nil, fmt.Errorf("no project credential configured for provider %q", providerName)
+	}
+	prov, ok := s.providers[providerName]
+	if !ok {
+		return nil, fmt.Errorf("provider %q is not available", providerName)
+	}
+	return prov, nil
+}
+
+func (s *Service) buildProvider(name string, p config.ProviderConfig, apiKey string) (providers.Provider, error) {
+	switch p.Type {
+	case "mock":
+		model := p.Model
+		if model == "" {
+			model = "mock-model"
+		}
+		latency := time.Duration(p.LatencyMS) * time.Millisecond
+		return mock.NewWithScenario(name, model, p.Scenario, latency), nil
+	case "openai", "compatible":
+		return openai.New(name, p.BaseURL, apiKey), nil
+	case "anthropic":
+		return anthropic.New(name, p.BaseURL, apiKey), nil
+	case "gemini":
+		return gemini.New(name, p.BaseURL, apiKey), nil
+	case "ollama":
+		return ollama.New(name, p.BaseURL), nil
+	default:
+		return nil, fmt.Errorf("provider %q has unsupported type %q", name, p.Type)
+	}
+}
+
+func (s *Service) ChatCompletion(ctx context.Context, projectID string, req providers.ChatRequest) (providers.ChatResponse, ResultMeta, error) {
 	resolutions, err := s.router.ResolveAll(req.Model)
 	if err != nil {
 		return providers.ChatResponse{}, ResultMeta{}, err
@@ -69,10 +152,14 @@ func (s *Service) ChatCompletion(ctx context.Context, req providers.ChatRequest)
 	meta := ResultMeta{Route: resolutions[0].Route}
 	var lastErr error
 	for _, res := range resolutions {
-		prov, ok := s.providers[res.Provider]
-		if !ok {
-			lastErr = fmt.Errorf("provider %q is not available", res.Provider)
-			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: lastErr.Error()})
+		if !s.cfg.ProviderAllowedForProject(projectID, res.Provider) {
+			lastErr = fmt.Errorf("provider %q is not allowed for this project", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "provider_not_allowed"})
+			continue
+		}
+		if !s.cfg.ModelAllowedForProject(projectID, res.Model) {
+			lastErr = fmt.Errorf("model %q is not allowed for this project", res.Model)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "model_not_allowed"})
 			continue
 		}
 		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
@@ -80,10 +167,15 @@ func (s *Service) ChatCompletion(ctx context.Context, req providers.ChatRequest)
 			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})
 			continue
 		}
+		prov, err := s.providerForRequest(ctx, res.Provider, projectID)
+		if err != nil {
+			lastErr = err
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: err.Error()})
+			continue
+		}
 		r := req
 		r.Model = res.Model
 		var resp providers.ChatResponse
-		var err error
 		maxAttempts := 2
 		for attempt := 1; attempt <= maxAttempts; attempt++ {
 			resp, err = prov.ChatCompletion(ctx, r)
@@ -121,7 +213,7 @@ func (s *Service) ChatCompletion(ctx context.Context, req providers.ChatRequest)
 	return providers.ChatResponse{}, meta, lastErr
 }
 
-func (s *Service) ChatCompletionStream(ctx context.Context, req providers.ChatRequest) (<-chan providers.StreamEvent, ResultMeta, error) {
+func (s *Service) ChatCompletionStream(ctx context.Context, projectID string, req providers.ChatRequest) (<-chan providers.StreamEvent, ResultMeta, error) {
 	resolutions, err := s.router.ResolveAll(req.Model)
 	if err != nil {
 		return nil, ResultMeta{}, err
@@ -129,15 +221,25 @@ func (s *Service) ChatCompletionStream(ctx context.Context, req providers.ChatRe
 	meta := ResultMeta{Route: resolutions[0].Route}
 	var lastErr error
 	for _, res := range resolutions {
-		prov, ok := s.providers[res.Provider]
-		if !ok {
-			lastErr = fmt.Errorf("provider %q is not available", res.Provider)
-			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: lastErr.Error()})
+		if !s.cfg.ProviderAllowedForProject(projectID, res.Provider) {
+			lastErr = fmt.Errorf("provider %q is not allowed for this project", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "provider_not_allowed"})
+			continue
+		}
+		if !s.cfg.ModelAllowedForProject(projectID, res.Model) {
+			lastErr = fmt.Errorf("model %q is not allowed for this project", res.Model)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "model_not_allowed"})
 			continue
 		}
 		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
 			lastErr = fmt.Errorf("provider %q circuit breaker open", res.Provider)
 			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})
+			continue
+		}
+		prov, err := s.providerForRequest(ctx, res.Provider, projectID)
+		if err != nil {
+			lastErr = err
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: err.Error()})
 			continue
 		}
 		r := req
@@ -165,7 +267,7 @@ func (s *Service) ChatCompletionStream(ctx context.Context, req providers.ChatRe
 	return nil, meta, lastErr
 }
 
-func (s *Service) Embeddings(ctx context.Context, req providers.EmbeddingRequest) (providers.EmbeddingResponse, ResultMeta, error) {
+func (s *Service) Embeddings(ctx context.Context, projectID string, req providers.EmbeddingRequest) (providers.EmbeddingResponse, ResultMeta, error) {
 	resolutions, err := s.router.ResolveAll(req.Model)
 	if err != nil {
 		return providers.EmbeddingResponse{}, ResultMeta{}, err
@@ -173,15 +275,25 @@ func (s *Service) Embeddings(ctx context.Context, req providers.EmbeddingRequest
 	meta := ResultMeta{Route: resolutions[0].Route}
 	var lastErr error
 	for _, res := range resolutions {
-		prov, ok := s.providers[res.Provider]
-		if !ok {
-			lastErr = fmt.Errorf("provider %q is not available", res.Provider)
-			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: lastErr.Error()})
+		if !s.cfg.ProviderAllowedForProject(projectID, res.Provider) {
+			lastErr = fmt.Errorf("provider %q is not allowed for this project", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "provider_not_allowed"})
+			continue
+		}
+		if !s.cfg.ModelAllowedForProject(projectID, res.Model) {
+			lastErr = fmt.Errorf("model %q is not allowed for this project", res.Model)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "model_not_allowed"})
 			continue
 		}
 		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
 			lastErr = fmt.Errorf("provider %q circuit breaker open", res.Provider)
 			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})
+			continue
+		}
+		prov, err := s.providerForRequest(ctx, res.Provider, projectID)
+		if err != nil {
+			lastErr = err
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: err.Error()})
 			continue
 		}
 		r := req
@@ -226,6 +338,13 @@ func sortStrings(s []string) {
 			}
 		}
 	}
+}
+
+func (s *Service) EstimateCost(provider, model string, promptTokens, completionTokens int) pricing.Estimate {
+	if s == nil || s.pricing == nil {
+		return pricing.Estimate{Known: false, Currency: "USD", Reason: "pricing_not_configured"}
+	}
+	return s.pricing.Estimate(provider, model, promptTokens, completionTokens)
 }
 
 func isRetryable(err error) bool {

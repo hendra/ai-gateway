@@ -1,0 +1,15 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "panels": [
+    {"type": "stat", "title": "Requests Total", "gridPos": {"h": 4, "w": 8, "x": 0, "y": 0},
+     "targets": [{"expr": "ai_gateway_requests_total"}]},
+    {"type": "stat", "title": "Request Errors Total", "gridPos": {"h": 4, "w": 8, "x": 8, "y": 0},
+     "targets": [{"expr": "ai_gateway_request_errors_total"}]},
+    {"type": "stat", "title": "Stream Requests Total", "gridPos": {"h": 4, "w": 8, "x": 16, "y": 0},
+     "targets": [{"expr": "ai_gateway_stream_requests_total"}]}
+  ],
+  "schemaVersion": 39,
+  "title": "AI Gateway Overview",
+  "version": 1
+}

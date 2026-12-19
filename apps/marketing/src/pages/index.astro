@@ -1,0 +1,114 @@
+---
+import '../styles/global.css';
+const title = 'AI Gateway: Open-source self-hostable LLM gateway';
+const description = 'AI Gateway gives teams one OpenAI-compatible API for multiple LLM providers. Self-host with routing, fallback, budgets, usage tracking, and an admin dashboard.';
+const site = 'https://ai-gateway.dev';
+const faq = [
+  {
+    q: 'Is AI Gateway OpenAI-compatible?',
+    a: 'Yes. AI Gateway exposes OpenAI-compatible endpoints including chat completions, embeddings, and models so existing SDKs can point to your gateway base URL.'
+  },
+  {
+    q: 'Can I self-host AI Gateway?',
+    a: 'Yes. Standalone mode runs as a single binary with SQLite and no external dependencies. Distributed mode supports PostgreSQL and Redis for multi-instance deployments.'
+  },
+  {
+    q: 'Does AI Gateway support budgets and usage tracking?',
+    a: 'Yes. It records usage, estimates cost from configured pricing, and enforces budget reservations and settlements with project-level controls.'
+  },
+  {
+    q: 'Which providers are supported?',
+    a: 'The gateway includes provider adapters for OpenAI-compatible APIs, Anthropic, Gemini, Ollama, and a deterministic mock provider for local testing.'
+  }
+];
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'AI Gateway',
+  applicationCategory: 'DeveloperApplication',
+  operatingSystem: 'Linux, macOS, Windows',
+  description,
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+  url: site
+};
+---
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="robots" content="index,follow" />
+    <meta name="keywords" content="AI gateway, LLM gateway, OpenAI compatible API, self-hosted AI gateway, LLM routing, LLM budgets, AI usage tracking" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={site + '/'} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <link rel="canonical" href={site + '/'} />
+    <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+  </head>
+  <body class="bg-slate-950 text-slate-100 antialiased">
+    <main class="max-w-6xl mx-auto px-6 py-16">
+      <p class="text-sky-400 font-medium mb-4">Open-source AI infrastructure</p>
+      <h1 class="text-4xl md:text-6xl font-bold tracking-tight max-w-4xl">Self-host an OpenAI-compatible gateway for your LLM traffic.</h1>
+      <p class="mt-6 text-lg text-slate-300 max-w-3xl">{description}</p>
+      <div class="mt-8 flex gap-4 flex-wrap">
+        <a class="px-5 py-3 rounded bg-sky-600 hover:bg-sky-500 font-medium" href="https://github.com/ai-gateway/ai-gateway">View source on GitHub</a>
+        <a class="px-5 py-3 rounded border border-slate-700 hover:bg-slate-900 font-medium" href="/docs/">Read the docs</a>
+      </div>
+      <p class="mt-4 text-sm text-slate-400">Use your existing OpenAI SDK. Change the base URL. Keep control of routing, keys, and spend.</p>
+
+      <div class="mt-16 grid md:grid-cols-3 gap-6">
+        <div class="p-6 rounded-lg border border-slate-800 bg-slate-900/50">
+          <h2 class="font-semibold text-lg">OpenAI-compatible API</h2>
+          <p class="mt-2 text-slate-400 text-sm">Point existing SDKs at one gateway for chat completions, embeddings, and model listing.</p>
+        </div>
+        <div class="p-6 rounded-lg border border-slate-800 bg-slate-900/50">
+          <h2 class="font-semibold text-lg">Routing and reliability</h2>
+          <p class="mt-2 text-slate-400 text-sm">Deterministic routing, fallback, retries, and circuit breakers with explainable request traces.</p>
+        </div>
+        <div class="p-6 rounded-lg border border-slate-800 bg-slate-900/50">
+          <h2 class="font-semibold text-lg">Budgets and visibility</h2>
+          <p class="mt-2 text-slate-400 text-sm">Project API keys, encrypted provider credentials, budget limits, usage records, and an admin dashboard.</p>
+        </div>
+      </div>
+
+      <section class="mt-16">
+        <h2 class="text-2xl font-semibold">Built for real self-hosting</h2>
+        <ul class="mt-4 space-y-2 text-slate-300 list-disc pl-6">
+          <li><strong>Standalone mode:</strong> single binary, SQLite, no external dependencies.</li>
+          <li><strong>Distributed mode:</strong> PostgreSQL and Redis for multi-instance deployments.</li>
+          <li><strong>Security defaults:</strong> localhost bind by default, no default admin password, encrypted stored secrets.</li>
+          <li><strong>Observable:</strong> Prometheus metrics, OpenTelemetry traces, and structured logs.</li>
+        </ul>
+      </section>
+
+      <section class="mt-16">
+        <h2 class="text-2xl font-semibold">Quick start</h2>
+        <pre class="mt-4 p-4 rounded-lg bg-slate-900 border border-slate-800 overflow-x-auto text-sm text-slate-200"><code>go build -o ai-gateway ./cmd/ai-gateway
+./ai-gateway init --config ./config.yaml
+./ai-gateway start --config ./config.yaml</code></pre>
+      </section>
+
+      <section class="mt-16">
+        <h2 class="text-2xl font-semibold">Frequently asked questions</h2>
+        <div class="mt-6 space-y-4">
+          {faq.map((item) => (
+            <details class="p-4 rounded-lg border border-slate-800 bg-slate-900/40">
+              <summary class="font-medium cursor-pointer">{item.q}</summary>
+              <p class="mt-2 text-slate-400 text-sm">{item.a}</p>
+            </details>
+          ))}
+        </div>
+      </section>
+
+      <section class="mt-16 border-t border-slate-800 pt-8 text-sm text-slate-400 space-y-2">
+        <p>AI Gateway is open-source software (Apache-2.0). Compatibility and performance claims should be verified with the included tests and benchmarks.</p>
+        <p><a class="text-sky-400 hover:underline" href="https://github.com/ai-gateway/ai-gateway">GitHub</a> · <a class="text-sky-400 hover:underline" href="/docs/">Documentation</a></p>
+      </section>
+    </main>
+  </body>
+</html>

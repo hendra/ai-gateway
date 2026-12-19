@@ -1,0 +1,23 @@
+server:
+  host: 0.0.0.0
+  port: 8080
+  mode: standalone
+
+storage:
+  driver: sqlite
+  dsn: /app/data/ai-gateway.db
+
+providers:
+  mock:
+    type: mock
+    model: mock-model
+
+routes:
+  default:
+    strategy: priority
+    targets:
+      - provider: mock
+        model: mock-model
+
+logging:
+  level: info

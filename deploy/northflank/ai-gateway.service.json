@@ -1,0 +1,40 @@
+{
+  "name": "ai-gateway",
+  "description": "AI Gateway RC (standalone mock demo by default)",
+  "billing": {
+    "deploymentPlan": "nf-compute-10"
+  },
+  "deployment": {
+    "instances": 1,
+    "external": {
+      "imagePath": "ghcr.io/OWNER/ai-gateway:v0.1.0-rc.1"
+    },
+    "storage": {
+      "ephemeralStorage": {
+        "storageSize": 1024
+      }
+    }
+  },
+  "ports": [
+    {
+      "name": "http",
+      "internalPort": 8080,
+      "public": true,
+      "protocol": "HTTP"
+    }
+  ],
+  "healthChecks": [
+    {
+      "protocol": "HTTP",
+      "path": "/healthz",
+      "port": 8080,
+      "initialDelaySeconds": 5,
+      "periodSeconds": 10,
+      "timeoutSeconds": 2,
+      "failureThreshold": 3
+    }
+  ],
+  "runtimeEnvironment": {
+    "AI_GATEWAY_ADMIN_TOKEN": "REPLACE_WITH_SECRET"
+  }
+}
