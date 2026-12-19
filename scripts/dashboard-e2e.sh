@@ -42,6 +42,9 @@ done
 curl -sf "http://$ADDR/healthz" | grep -q '"status":"ok"'
 
 CHROME_PATH="${CHROME_PATH:-$(command -v google-chrome || command -v google-chrome-stable || command -v chromium-browser || command -v chromium || true)}"
+if [ -n "$CHROME_PATH" ] && ! command -v "$CHROME_PATH" >/dev/null 2>&1 && [ ! -x "$CHROME_PATH" ]; then
+  CHROME_PATH="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium-browser || command -v chromium || true)"
+fi
 if [ -z "$CHROME_PATH" ]; then
   echo "no chrome binary found" >&2
   exit 1
