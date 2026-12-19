@@ -183,6 +183,21 @@ func runContract(t *testing.T, s Store) {
 		t.Fatalf("expected no reserved after release: %#v", st2)
 	}
 
+	// unconfigured scope: no limit row means unlimited (must not error).
+	if err := s.ReserveBudget(ctx, "res_unlimited", "project:no-limit", 999); err != nil {
+		t.Fatalf("ReserveBudget unconfigured scope should be allowed: %v", err)
+	}
+	if err := s.SettleBudget(ctx, "res_unlimited", 999); err != nil {
+		t.Fatalf("SettleBudget unconfigured scope: %v", err)
+	}
+	stNoLimit, err := s.GetBudgetState(ctx, "project:no-limit")
+	if err != nil {
+		t.Fatalf("GetBudgetState unconfigured scope: %v", err)
+	}
+	if stNoLimit.SpentMinorUnits != 999 || stNoLimit.ReservedMinorUnits != 0 {
+		t.Fatalf("unexpected unconfigured-scope budget state: %#v", stNoLimit)
+	}
+
 	// provider credentials (encrypted values stored as given; encryption happens above store)
 	if err := s.CreateProviderCredential(ctx, storage.ProviderCredential{ID: "cred1", ProjectID: "p1", Provider: "openai", Name: "main", EncryptedValue: "enc:v1:cipher", KeyVersion: "v1"}); err != nil {
 		t.Fatalf("CreateProviderCredential: %v", err)

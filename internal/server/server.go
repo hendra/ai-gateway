@@ -765,14 +765,18 @@ func (s *Server) reserveBudget(ctx context.Context) (*budgetHold, error) {
 
 	// Prefer durable DB budget when configured.
 	if s.reserveBudgetDB != nil {
-		globalID := "bdr_" + fmt.Sprintf("%d", time.Now().UnixNano())
+		rid := requestIDFromContext(ctx)
+		if rid == "" {
+			rid = fmt.Sprintf("%d", time.Now().UnixNano())
+		}
+		globalID := "bdr_" + rid + "_g"
 		if err := s.reserveBudgetDB(ctx, globalID, "global", amount); err != nil {
 			return nil, err
 		}
 		hold.globalDBID = globalID
 		if strings.TrimSpace(projectID) != "" {
 			scope := "project:" + projectID
-			projectIDRes := "bdr_" + fmt.Sprintf("%d_p", time.Now().UnixNano())
+			projectIDRes := "bdr_" + rid + "_p"
 			if err := s.reserveBudgetDB(ctx, projectIDRes, scope, amount); err != nil {
 				if s.releaseBudgetDB != nil {
 					_ = s.releaseBudgetDB(ctx, globalID)

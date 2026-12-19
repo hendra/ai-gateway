@@ -118,17 +118,40 @@ bun test src/utils.test.ts
 bun run build
 ```
 
+## Supported providers (v0.1.0-rc.1)
+
+| Provider | Type | Chat | Stream | Embeddings | Verification level |
+|---|---|---:|---:|---:|---|
+| Mock | `mock` | yes | yes | yes | locally verified (deterministic, used in CI/local smoke/E2E) |
+| OpenAI | `openai` | yes | yes | yes | implemented + unit/contract tests; no live credential test in this environment |
+| OpenAI-compatible | `compatible` | yes | yes | yes | implemented + unit/contract tests; no live upstream credential test in this environment |
+| Anthropic | `anthropic` | yes | yes | no (not supported by adapter) | implemented + unit/contract tests; no live credential test in this environment |
+| Gemini | `gemini` | yes | yes | no (not supported by adapter) | implemented + unit/contract tests; no live credential test in this environment |
+| Ollama | `ollama` | yes | yes | yes (OpenAI-compatible endpoint) | implemented + unit/contract tests; no live Ollama runtime test in this environment |
+
+Capability notes: unsupported operations return explicit errors; no silent parameter dropping is intended. Real provider behavior must be validated with credentials before production use.
+
+## Verification status
+
+- **Implemented:** features present in code and covered by local tests/smoke where applicable.
+- **Locally verified:** passed in this environment (Go fmt/vet/tests/race/integration with Docker Postgres+Redis, govulncheck, dashboard lint/typecheck/unit/build/E2E, docs/marketing builds, Docker build+smoke, GoReleaser check+snapshot, checksum/SBOM verification).
+- **Externally verified:** requires GitHub Actions runners, published artifacts, Northflank/platform runtime, or live provider credentials (not completed here).
+
 ## Documentation
 
 - [Docs site source](apps/docs)
 - [Architecture](docs/architecture.md)
+- [Deployment](docs/deployment.md)
 - [Roadmap](docs/roadmap.md)
 - [Implementation plan](docs/implementation-plan.md)
 - [Threat model](docs/threat-model.md)
 - [Security audit](docs/security-audit-2026-12-19.md)
 - [Observability](docs/observability.md)
 - [Release checklist](docs/release-checklist.md)
+- [Release readiness](docs/release-readiness.md)
 - [Execution status](docs/execution-status.md)
+- [Security policy](SECURITY.md)
+- [Contributing](CONTRIBUTING.md)
 
 ## Known limitations
 

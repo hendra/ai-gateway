@@ -1,89 +1,48 @@
 # Execution Status
 
-Last updated: 2026-12-19 (autonomous continuation, amd64/cgo verified)
+Last updated: 2026-12-19 (final local RC audit/verification)
 Branch: `main`
 
-## Verification baseline (current session)
+## Current verification evidence
 
-- Environment: `/usr/local/go/bin/go` `go1.27.5 linux/amd64`; host amd64. `CGO_ENABLED=1` confirmed.
-- Docker 29.10.2 / Docker Compose v5.8.1 available. Node v24.18.0, bun 1.4.4, google-chrome available.
-- `CGO_ENABLED=1 /usr/local/go/bin/go test -race ./... -count=1` passed (all packages; no race failures).
-- Previous linux/386 CGO limitation is no longer active on this host (re-verified by race run above).
+Environment: `go1.27.5 linux/amd64`, `CGO_ENABLED=1` available. Docker 29.10.2 / Compose v5.8.1. Node v24.18.0, bun 1.4.4, google-chrome available.
 
-## Previous verified baseline (same day, before env correction)
+Executed locally:
 
-- `CGO_ENABLED=0 go vet ./...` passed.
-- `CGO_ENABLED=0 go test ./...` passed.
-- Env-gated distributed tests passed locally with Docker Postgres/Redis:
-  - `TEST_POSTGRES_DSN='postgres://postgres:postgres@127.0.0.1:55433/aigw_test?sslmode=disable' TEST_REDIS_ADDR='127.0.0.1:56380' CGO_ENABLED=0 /usr/local/go/bin/go test ./internal/limiter ./tests ./internal/storage -run 'TestRedisLimiter|TestBudgetReserveSettleAcrossTwoInstances|TestPostgres|TestRedis|TestContract' -count=1`
-  - Result: `ok internal/limiter`, `ok tests`, `ok internal/storage`.
-- `bash scripts/examples-smoke.sh` passed.
-- `bun run build` in `apps/docs` passed (8 pages built).
-- `bun run build` in `apps/marketing` passed.
-- Benchmark smoke recorded: routing microbench ~178 ns/op; local mock HTTP smoke 100 requests / 420 ms / 4 ms avg (see `docs/benchmarks/2026-12-19-local-mock-benchmark.md`).
-- `.goreleaser.yaml` YAML parse check passed (`python3` yaml.safe_load). GoReleaser binary not installed at that point.
+- `gofmt -l $(git ls-files '*.go')` -> clean.
+- `CGO_ENABLED=1 /usr/local/go/bin/go vet ./...` -> pass.
+- `CGO_ENABLED=1 /usr/local/go/bin/go test ./... -count=1` -> pass.
+- `TEST_POSTGRES_DSN=postgres://postgres:postgres@127.0.0.1:55433/aigw_test?sslmode=disable TEST_REDIS_ADDR=127.0.0.1:56380 CGO_ENABLED=1 /usr/local/go/bin/go test -race ./... -count=1` -> pass (all packages).
+- Confirmed env-gated runs: `TestPostgresContract`, `TestPostgresConcurrentReservations`, `TestPostgresMultiInstanceBudgetAtomicity`, `TestRedisLimiterIntegration` passed. `TestRedisIntegration` replaced with real Docker Redis multi-instance integration test; passes.
+- `CGO_ENABLED=0 go build ./cmd/ai-gateway` -> pass.
+- Cross-platform builds: linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64 -> pass.
+- `go run golang.org/x/vuln/cmd/govulncheck@latest ./...` -> no vulnerabilities found (after dependency upgrades).
+- Dashboard: `make dashboard-lint` pass, `bun test src/utils.test.ts` pass (4/4), `bun run build` pass, `scripts/dashboard-e2e.sh` pass, `scripts/dashboard-e2e-interactive.sh` pass.
+- Docs/marketing: `bun run build` in `apps/docs` pass (8 pages), `bun run build` in `apps/marketing` pass.
+- Smoke: `bash scripts/examples-smoke.sh` pass.
+- Docker: `docker build -t ai-gateway:rc-test .` pass; runtime smoke (`/healthz`, `/v1/models`, `/v1/chat/completions` with `model=default`) pass using image default config.
+- GoReleaser: `/tmp/opencode/goreleaser check` pass; `/tmp/opencode/goreleaser release --snapshot --clean --skip=publish` pass (6 platform archives, checksums, 6 SBOMs).
 
-## Completed / verified (cumulative)
+## Fixes applied in this audit
 
-- Core gateway: OpenAI-compatible chat completions, embeddings, models; routing/fallback/retry/circuit breaker; explainable traces.
-- Authn/authz: admin token/session, project API keys (hashed), project-scoped usage/trace reads, global key denied for project-scoped reads, project/model/provider policy checks.
-- Credentials: AES-256-GCM encrypted storage, rotate/revoke, no plaintext return.
-- Budgets: reserve/settle, DB-backed reservation path, unknown-cost conservative settle.
-- Rate/concurrency limiting: in-memory and Redis-backed paths; Redis integration test passed (env-gated).
-- Storage: SQLite/Postgres paths; Postgres contract tests passed (env-gated).
-- Multi-instance budget verification: passed (env-gated).
-- Dashboard: React + TypeScript + Vite + Tailwind admin UI with login, health, usage, projects, keys, credentials, traces, audit logs; unit tests and E2E smoke/interactive scripts previously passed.
-- Observability: Prometheus `/metrics` (admin-protected when admin token configured), OTEL trace wiring/config env fallbacks, Grafana starter artifacts, docs page.
-- Security hardening: netguard blocks private/loopback/link-local targets unless explicit localhost allowance; redirects disabled; security headers added; body size limits present; secret redaction audit documented.
-- Examples: curl/python/node snippets plus runnable local smoke script (`scripts/examples-smoke.sh`).
-- Docs site: Astro Starlight builds (includes observability page).
-- Marketing site: Astro + Tailwind builds with SEO/AEO metadata, JSON-LD, FAQ, robots.txt.
-- Benchmarks: reproducible script + recorded local mock artifact.
-- Northflank prep: container config and deployment notes.
+- Fixed Postgres budget reservation to allow unconfigured project scopes (no limit row => unlimited/no enforcement, consistent with SQLite). Regression added to `internal/storage/contract_test.go`.
+- Made DB budget reservation IDs request-scoped to avoid nanosecond collision risk (`internal/server/server.go`).
+- Fixed dashboard TypeScript check scope by excluding `src/**/*.test.ts` in `apps/dashboard/tsconfig.json`.
+- Upgraded vulnerable Go dependencies (otel/x/net/x/text/pgx etc.); `govulncheck` clean.
 
-## Completed / verified this session (2026-12-19, amd64+CGO)
+## Blockers (external / not locally actionable)
 
-- Re-verified environment: `go1.27.5 linux/amd64`, `CGO_ENABLED=1`.
-- `CGO_ENABLED=1 go test -race ./... -count=1` passed (full suite).
-- Full Postgres/Redis integration tests with race enabled passed:
-  - `TEST_POSTGRES_DSN='postgres://postgres:postgres@127.0.0.1:55433/aigw_test?sslmode=disable' TEST_REDIS_ADDR='127.0.0.1:56380' CGO_ENABLED=1 go test -race ./internal/limiter ./tests ./internal/storage ./internal/storage/sqlite ./internal/storage/postgres -run 'TestRedisLimiter|TestBudgetReserveSettleAcrossTwoInstances|TestPostgres|TestRedis|TestContract' -count=1`
-  - Result: `ok internal/limiter`, `ok tests`, `ok internal/storage` (matching packages executed).
-- GoReleaser v2.20.6 installed (local `/tmp/goreleaser`) and snapshot verified:
-  - `PATH=/tmp:$PATH goreleaser release --snapshot --clean --skip=publish` succeeded.
-  - Multi-platform archives built (linux/darwin/windows, amd64+arm64), checksums generated, SBOMs generated via syft.
-- Docker production build passed: `docker build -t ai-gateway:local-test .`
-- Docker runtime smoke passed: container served `/v1/models` and handled `POST /v1/chat/completions` (model `default`) successfully.
-- Dashboard improved (small, real): added configured models/routes panel and operator notes on Overview, added server-side project filter for usage export; `bun test src/utils.test.ts` passed (4/4), `bun run build` passed, `scripts/dashboard-e2e.sh` passed, `scripts/dashboard-e2e-interactive.sh` passed.
-- GitHub Actions workflows YAML-validated locally; gofmt clean; local equivalent commands for CI checks passed. Actual GitHub runner execution not performed here.
-- Security/spec audit updated: `docs/security-audit-2026-12-19.md`.
-- Northflank readiness reviewed: Dockerfile + container config + `/healthz` health path + README align; no platform provisioning performed.
+- GitHub Actions CI/release execution on GitHub runners (workflows present; local equivalents passed).
+- Tag/publish/release provenance on GitHub.
+- Northflank provisioning/runtime validation (no credentials/platform access).
+- Live provider credentials/contract tests.
+- External DAST/third-party pentest.
 
-## Remaining / blocked
+## Readiness
 
-- GitHub Actions CI/release execution not run on GitHub runners (workflow files validated locally; local equivalents passed). Needs GitHub.
-- Tagged GoReleaser release / provenance attestation not executed (snapshot+SBOM verified locally; GitHub release workflow required for real publish/provenance). Needs tag + GitHub.
-- Northflank deployment not provisioned/validated on platform (no credentials/resources). Blocked on platform access.
-- No external provider credentials: live provider contract/integration tests not executed. Blocked on credentials.
-- No external DAST/dependency scan/third-party pentest. Blocked/optional external tooling.
-- Dashboard remains functional/minimal by design (no config mutation/role editor UI). Further expansion needs product decisions; current scope is operationally usable.
+- Open-source release candidate: READY (local).
+- Public mock-provider demonstration: READY.
+- Managed SaaS beta: CONDITIONALLY READY, blocked on hosted ops/platform validation.
+- Paying-customer production deployment: NOT READY.
 
-## Resolved blockers
-
-- linux/386 + broken CGO toolchain: resolved (linux/amd64 + CGO race suite passes).
-- GoReleaser blocked by cgo toolchain issue: resolved (snapshot build succeeded).
-- Multi-platform compilation uncertainty: resolved (goreleaser snapshot built all target archives).
-- SBOM generation uncertainty: resolved locally (syft + goreleaser snapshot produced SBOMs). Provenance remains GitHub-action-only.
-
-## Completed / verified this session (2026-12-19, local continuation)
-
-- `gofmt` check clean (Go files).
-- `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` passed.
-- `CGO_ENABLED=0 /usr/local/go/bin/go test ./... -count=1` passed.
-- `CGO_ENABLED=1 /usr/local/go/bin/go test -race ./internal/... ./tests -count=1` passed.
-- Updated stale `README.md` to reflect implemented capabilities, security defaults, verification commands, and known limitations.
-- Added `CHANGELOG.md` (Unreleased, evidence-based).
-- Updated `docs/release-checklist.md` with locally verified evidence markers.
-
-## Exact next implementation task
-
-If GitHub/platform access is provided: run CI on GitHub, cut/tag release to exercise release workflow + provenance, provision Northflank sandbox with real secrets and validate `/healthz` + auth + Postgres/Redis mode. If staying local-only: no further independent code-feature work identified without product decisions/external access; keep evidence/docs current and run env-gated provider/Postgres/Redis checks when credentials/services are available.
+See `docs/final-audit.md` and `docs/release-readiness.md`.

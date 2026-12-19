@@ -447,11 +447,15 @@ func (s *Store) ReserveBudget(ctx context.Context, reservationID, scope string, 
 		return err
 	}
 	var limit int64
+	limitConfigured := false
 	if err := tx.QueryRowContext(ctx, `SELECT limit_minor_units FROM budget_limits WHERE scope=$1`, scope).Scan(&limit); err != nil {
-		if err == sql.ErrNoRows {
-			return fmt.Errorf("budget scope not configured: %s", scope)
+		if err != sql.ErrNoRows {
+			return err
 		}
-		return err
+		// No limit configured for this scope: allow reservation without limit enforcement.
+		limit = 0
+	} else {
+		limitConfigured = true
 	}
 	var spent, reserved int64
 	err = tx.QueryRowContext(ctx, `SELECT spent_minor_units, reserved_minor_units FROM budget_spend WHERE scope=$1 FOR UPDATE`, scope).Scan(&spent, &reserved)
@@ -463,6 +467,7 @@ func (s *Store) ReserveBudget(ctx context.Context, reservationID, scope string, 
 	} else if err != nil {
 		return err
 	}
+	_ = limitConfigured // limit 0 means unlimited/unconfigured; enforcement only when > 0
 	if limit > 0 && spent+reserved+amount > limit {
 		return fmt.Errorf("budget exceeded for scope %s", scope)
 	}
