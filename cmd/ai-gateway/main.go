@@ -285,7 +285,11 @@ func runStart(args []string) {
 				fmt.Fprintf(os.Stderr, "budget reconcile error: %v\n", err)
 				os.Exit(1)
 			}
-			expired, err := store.ExpireBudgetReservations(context.Background(), 10*time.Minute)
+			ttl := time.Duration(cfg.Budgets.ReservationTTLSec) * time.Second
+			if ttl <= 0 {
+				ttl = 10 * time.Minute
+			}
+			expired, err := store.ExpireBudgetReservations(context.Background(), ttl)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "budget expiry sweep error: %v\n", err)
 				os.Exit(1)
@@ -293,11 +297,11 @@ func runStart(args []string) {
 			if expired > 0 {
 				log.Info("expired stale budget reservations", "count", expired)
 			}
-			go func() {
+			go func(ttl time.Duration) {
 				ticker := time.NewTicker(1 * time.Minute)
 				defer ticker.Stop()
 				for range ticker.C {
-					n, err := store.ExpireBudgetReservations(context.Background(), 10*time.Minute)
+					n, err := store.ExpireBudgetReservations(context.Background(), ttl)
 					if err != nil {
 						log.Warn("budget expiry sweep failed", "error", err)
 						continue
@@ -306,7 +310,7 @@ func runStart(args []string) {
 						log.Info("expired stale budget reservations", "count", n)
 					}
 				}
-			}()
+			}(ttl)
 			reserveBudgetDB = func(ctx context.Context, id, scope string, amount int64) error {
 				return store.ReserveBudget(ctx, id, scope, amount)
 			}

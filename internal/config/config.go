@@ -37,6 +37,7 @@ type BudgetsConfig struct {
 	Currency                   string           `yaml:"currency"`
 	GlobalLimitMinorUnits      int64            `yaml:"global_limit_minor_units"`
 	ReservePerRequestMinorUnit int64            `yaml:"reserve_per_request_minor_units"`
+	ReservationTTLSec          int              `yaml:"reservation_ttl_sec"`
 	ProjectLimitsMinorUnits    map[string]int64 `yaml:"project_limits"`
 }
 
@@ -162,6 +163,9 @@ func applyDefaults(cfg *Config) {
 	if cfg.Budgets.Currency == "" {
 		cfg.Budgets.Currency = "USD"
 	}
+	if cfg.Budgets.ReservationTTLSec == 0 {
+		cfg.Budgets.ReservationTTLSec = 600
+	}
 	for k, v := range cfg.Budgets.ProjectLimitsMinorUnits {
 		nk := strings.TrimSpace(k)
 		if nk != k {
@@ -271,6 +275,9 @@ func (c Config) Validate() error {
 	}
 	if c.Budgets.ReservePerRequestMinorUnit < 0 {
 		errs = append(errs, "budgets.reserve_per_request_minor_units must be non-negative")
+	}
+	if c.Budgets.ReservationTTLSec < 0 {
+		errs = append(errs, "budgets.reservation_ttl_sec must be non-negative")
 	}
 	if strings.TrimSpace(c.Budgets.Currency) == "" {
 		currency := "USD"
