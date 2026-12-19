@@ -59,9 +59,22 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.2.0"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ../go.mod
       - name: Install
         run: bun install --frozen-lockfile=false
       - name: Unit tests
         run: bun test src/utils.test.ts
       - name: Build
         run: bun run build
+      - name: Dashboard smoke E2E
+        working-directory: .
+        env:
+          CHROME_PATH: google-chrome-stable
+        run: bash scripts/dashboard-e2e.sh
+      - name: Dashboard interactive E2E
+        working-directory: .
+        env:
+          CHROME_PATH: google-chrome-stable
+        run: bash scripts/dashboard-e2e-interactive.sh

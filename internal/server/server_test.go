@@ -1076,6 +1076,62 @@ func TestTraceGetRejectsCrossTenantProject(t *testing.T) {
 	}
 }
 
+func TestAdminSessionCanReadUsageAndTraceWhenAuthEnabled(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		AdminToken:  "admin-secret",
+		LookupAPIKey: func(_ context.Context, hash string) (AuthLookupResult, error) {
+			return AuthLookupResult{}, nil
+		},
+		ListUsageRecords: func(_ context.Context, projectID string, _ int) ([]UsageRecordRow, error) {
+			return []UsageRecordRow{{RequestID: "r1", ProjectID: "p1", Provider: "mock", Model: "m"}}, nil
+		},
+		GetTrace: func(_ context.Context, id string) (TraceRecord, error) {
+			return TraceRecord{RequestID: id, ProjectID: "p1", AttemptsJSON: "[]", Outcome: "success"}, nil
+		},
+	})
+	loginBody := `{"token":"admin-secret"}`
+	loginReq := httptest.NewRequest(http.MethodPost, "/v1/admin/login", strings.NewReader(loginBody))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginW := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(loginW, loginReq)
+	if loginW.Code != http.StatusOK {
+		t.Fatalf("login status=%d body=%s", loginW.Code, loginW.Body.String())
+	}
+	var loginResp map[string]any
+	if err := json.Unmarshal(loginW.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("unmarshal login: %v", err)
+	}
+	session := loginResp["session_token"].(string)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/usage/export?format=json&limit=10", nil)
+	req.Header.Set("Authorization", "Bearer "+session)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("usage status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"request_id":"r1"`) {
+		t.Fatalf("unexpected usage body: %s", w.Body.String())
+	}
+
+	traceReq := httptest.NewRequest(http.MethodGet, "/v1/traces/r1", nil)
+	traceReq.Header.Set("Authorization", "Bearer "+session)
+	traceW := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(traceW, traceReq)
+	if traceW.Code != http.StatusOK {
+		t.Fatalf("trace status=%d body=%s", traceW.Code, traceW.Body.String())
+	}
+	if !strings.Contains(traceW.Body.String(), `"request_id":"r1"`) {
+		t.Fatalf("unexpected trace body: %s", traceW.Body.String())
+	}
+}
 func TestGlobalStaticKeyDeniedUsageAndTraceReads(t *testing.T) {
 	cfg := config.Default()
 	gw, err := gateway.New(cfg)

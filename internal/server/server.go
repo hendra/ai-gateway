@@ -585,6 +585,7 @@ const requestIDKey contextKey = "request_id"
 const authProjectIDKey contextKey = "auth_project_id"
 const authKeyIDKey contextKey = "auth_key_id"
 const authGlobalKey contextKey = "auth_global_key"
+const authAdminKey contextKey = "auth_admin"
 
 func withRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -902,6 +903,18 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 		token := strings.TrimSpace(strings.TrimPrefix(auth, prefix))
 		if token == "" {
 			writeAPIError(w, http.StatusUnauthorized, "authentication_error", "missing bearer token")
+			return
+		}
+		// Allow admin token/session for read/admin-adjacent API endpoints (usage/traces)
+		// when auth is enabled. This keeps dashboard usable without creating a separate API key.
+		if s.adminToken != "" && token == s.adminToken {
+			ctx := context.WithValue(r.Context(), authAdminKey, true)
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		if s.adminSessions != nil && s.adminSessions.valid(token) {
+			ctx := context.WithValue(r.Context(), authAdminKey, true)
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 		if _, ok := s.apiKeys[token]; ok {

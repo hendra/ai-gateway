@@ -88,7 +88,6 @@ func TestValidateRejectsNegativeRateLimitAndConcurrency(t *testing.T) {
 	}
 }
 
-
 func TestValidatePricingValid(t *testing.T) {
 	cfg := Default()
 	cfg.Pricing = []PricingConfig{{Provider: "mock", Model: "mock-model", InputPer1KMinor: 10, OutputPer1KMinor: 20, Currency: "usd"}}

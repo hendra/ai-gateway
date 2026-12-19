@@ -10,6 +10,15 @@ type UsageRow = { request_id: string; project_id: string; provider: string; mode
 const tabs = ['Overview', 'Projects', 'Keys', 'Credentials', 'Usage', 'Traces', 'Audit'] as const
 type Tab = typeof tabs[number]
 
+class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
 async function api<T>(path: string, opts: RequestInit = {}, token?: string): Promise<T> {
   const headers = new Headers(opts.headers || {})
   if (!headers.has('Content-Type') && opts.body) headers.set('Content-Type', 'application/json')
@@ -20,7 +29,7 @@ async function api<T>(path: string, opts: RequestInit = {}, token?: string): Pro
   try { data = text ? JSON.parse(text) : null } catch { data = text }
   if (!res.ok) {
     const msg = data?.error?.message || data?.message || `HTTP ${res.status}`
-    throw new Error(msg)
+    throw new ApiError(msg, res.status)
   }
   return data as T
 }
@@ -54,7 +63,15 @@ export function App() {
   const canUseAdmin = useMemo(() => authed, [authed])
 
   function notice(m: string) { setMsg(m); setErr(''); }
-  function fail(e: unknown) { setErr(e instanceof Error ? e.message : String(e)); setMsg('') }
+  function isAuthErr(e: unknown) {
+    if (e instanceof ApiError) return e.status === 401
+    const m = e instanceof Error ? e.message : String(e)
+    return m.includes('authentication required') || m.includes('invalid admin token') || m.includes('Unauthorized')
+  }
+  function fail(e: unknown) {
+    if (isAuthErr(e)) { logoutLocal(); setErr('Session expired or invalid. Please log in again.'); setMsg(''); return }
+    setErr(e instanceof Error ? e.message : String(e)); setMsg('')
+  }
 
   async function refreshAll() {
     try {

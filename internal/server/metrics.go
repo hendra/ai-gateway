@@ -1,9 +1,9 @@
 package server
 
 import (
-	"strings"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 )
 

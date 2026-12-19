@@ -41,7 +41,12 @@ for i in $(seq 1 50); do
 done
 curl -sf "http://$ADDR/healthz" | grep -q '"status":"ok"'
 
-DOM=$(google-chrome --headless=new --no-sandbox --disable-gpu --virtual-time-budget=3000 --dump-dom "http://$ADDR/dashboard/" 2>/dev/null)
+CHROME_PATH="${CHROME_PATH:-$(command -v google-chrome || command -v google-chrome-stable || command -v chromium-browser || command -v chromium || true)}"
+if [ -z "$CHROME_PATH" ]; then
+  echo "no chrome binary found" >&2
+  exit 1
+fi
+DOM=$("$CHROME_PATH" --headless=new --no-sandbox --disable-gpu --virtual-time-budget=3000 --dump-dom "http://$ADDR/dashboard/" 2>/dev/null)
 echo "$DOM" | grep -q "AI Gateway"
 echo "$DOM" | grep -q "Admin login"
 echo "dashboard-e2e: ok"
