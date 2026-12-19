@@ -509,3 +509,43 @@ func (s *Store) ReleaseBudget(ctx context.Context, reservationID string) error {
 	}
 	return tx.Commit()
 }
+
+func (s *Store) ExpireBudgetReservations(ctx context.Context, olderThan time.Duration) (int64, error) {
+	// Expire stale reservations (crash recovery / abandoned requests).
+	cutoff := time.Now().UTC().Add(-olderThan).Format("2006-01-02 15:04:05")
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT id, scope, amount_minor_units FROM budget_reservations WHERE status='reserved' AND created_at <= ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	type row struct {
+		id, scope string
+		amount    int64
+	}
+	var stale []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.scope, &r.amount); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		stale = append(stale, r)
+	}
+	rows.Close()
+	for _, r := range stale {
+		if _, err := tx.ExecContext(ctx, `UPDATE budget_reservations SET status='expired', settled_at=datetime('now') WHERE id=? AND status='reserved'`, r.id); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE budget_spend SET reserved_minor_units = CASE WHEN reserved_minor_units >= ? THEN reserved_minor_units - ? ELSE 0 END, updated_at=datetime('now') WHERE scope=?`, r.amount, r.amount, r.scope); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int64(len(stale)), nil
+}

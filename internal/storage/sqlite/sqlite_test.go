@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"time"
 	"path/filepath"
 	"testing"
 )
@@ -129,6 +130,36 @@ func TestBudgetReserveSettleIdempotent(t *testing.T) {
 		t.Fatalf("GetBudgetState: %v", err)
 	}
 	if st.SpentMinorUnits != 30 || st.ReservedMinorUnits != 0 {
+		t.Fatalf("state=%+v", st)
+	}
+}
+
+func TestBudgetReservationExpirySweep(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx := t.Context()
+	if err := s.UpsertBudgetLimit(ctx, "project:p1", 100); err != nil {
+		t.Fatalf("UpsertBudgetLimit: %v", err)
+	}
+	if err := s.ReserveBudget(ctx, "r1", "project:p1", 40); err != nil {
+		t.Fatalf("ReserveBudget: %v", err)
+	}
+	n, err := s.ExpireBudgetReservations(ctx, -1*time.Second) // cutoff in future => expire all reserved
+	if err != nil {
+		t.Fatalf("ExpireBudgetReservations: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("expired=%d", n)
+	}
+	st, err := s.GetBudgetState(ctx, "project:p1")
+	if err != nil {
+		t.Fatalf("GetBudgetState: %v", err)
+	}
+	if st.ReservedMinorUnits != 0 || st.SpentMinorUnits != 0 {
 		t.Fatalf("state=%+v", st)
 	}
 }

@@ -281,6 +281,14 @@ func runStart(args []string) {
 					os.Exit(1)
 				}
 			}
+			expired, err := store.ExpireBudgetReservations(context.Background(), 10*time.Minute)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "budget expiry sweep error: %v\n", err)
+				os.Exit(1)
+			}
+			if expired > 0 {
+				log.Info("expired stale budget reservations", "count", expired)
+			}
 			reserveBudgetDB = func(ctx context.Context, id, scope string, amount int64) error {
 				return store.ReserveBudget(ctx, id, scope, amount)
 			}
