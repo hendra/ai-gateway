@@ -207,7 +207,7 @@ func runStart(args []string) {
 	var recordUsage func(context.Context, server.UsageRecord) error
 	var recordTrace func(context.Context, server.TraceRecord) error
 	var getTrace func(context.Context, string) (server.TraceRecord, error)
-	var getUsageSummary func(context.Context) (server.UsageSummary, error)
+	var getUsageSummary func(context.Context, string) (server.UsageSummary, error)
 	var listUsageRecords func(context.Context, string, int) ([]server.UsageRecordRow, error)
 	var lookupAPIKey func(context.Context, string) (server.AuthLookupResult, error)
 	var listProjects func(context.Context) ([]server.ProjectInfo, error)
@@ -271,8 +271,8 @@ func runStart(args []string) {
 			}
 			return server.TraceRecord{RequestID: t.RequestID, ProjectID: t.ProjectID, Route: t.Route, RequestedModel: t.RequestedModel, Provider: t.Provider, Model: t.Model, Outcome: t.Outcome, AttemptsJSON: t.AttemptsJSON}, nil
 		}
-		getUsageSummary = func(ctx context.Context) (server.UsageSummary, error) {
-			s, err := store.UsageSummary(ctx)
+		getUsageSummary = func(ctx context.Context, projectID string) (server.UsageSummary, error) {
+			s, err := store.UsageSummaryForProject(ctx, projectID)
 			if err != nil {
 				return server.UsageSummary{}, err
 			}
@@ -424,8 +424,8 @@ func runStart(args []string) {
 			}
 			return server.TraceRecord{RequestID: t.RequestID, ProjectID: t.ProjectID, Route: t.Route, RequestedModel: t.RequestedModel, Provider: t.Provider, Model: t.Model, Outcome: t.Outcome, AttemptsJSON: t.AttemptsJSON}, nil
 		}
-		getUsageSummary = func(ctx context.Context) (server.UsageSummary, error) {
-			su, err := store.UsageSummary(ctx)
+		getUsageSummary = func(ctx context.Context, projectID string) (server.UsageSummary, error) {
+			su, err := store.UsageSummaryForProject(ctx, projectID)
 			if err != nil {
 				return server.UsageSummary{}, err
 			}
@@ -585,7 +585,7 @@ func runStart(args []string) {
 		AuthEnabled:                   cfg.Auth.Enabled,
 		APIKeys:                       cfg.Auth.APIKeys,
 		AdminToken:                    cfg.Admin.Token,
-		ModelAllowed:                  cfg.ModelAllowed,
+		ModelAllowed:                  cfg.ModelAllowedForProject,
 		BudgetEnabled:                 cfg.Budgets.Enabled,
 		BudgetReserveMinorUnits:       cfg.Budgets.ReservePerRequestMinorUnit,
 		BudgetGlobalLimitMinorUnits:   cfg.Budgets.GlobalLimitMinorUnits,

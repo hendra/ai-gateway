@@ -154,7 +154,7 @@ type Server struct {
 	recordUsage      func(context.Context, UsageRecord) error
 	recordTrace      func(context.Context, TraceRecord) error
 	getTrace         func(context.Context, string) (TraceRecord, error)
-	getUsageSummary  func(context.Context) (UsageSummary, error)
+	getUsageSummary  func(context.Context, string) (UsageSummary, error)
 	listUsageRecords func(context.Context, string, int) ([]UsageRecordRow, error)
 	lookupAPIKey     func(context.Context, string) (AuthLookupResult, error)
 	listProjects     func(context.Context) ([]ProjectInfo, error)
@@ -174,7 +174,7 @@ type Server struct {
 	apiKeys          map[string]struct{}
 	adminToken       string
 	adminSessions    *adminSessions
-	modelAllowed     func(string) bool
+	modelAllowed     func(projectID, model string) bool
 	budgets          *budget.Tracker
 	budgetReserve    int64
 	metrics          metrics
@@ -187,7 +187,7 @@ type Options struct {
 	RecordUsage                   func(context.Context, UsageRecord) error
 	RecordTrace                   func(context.Context, TraceRecord) error
 	GetTrace                      func(context.Context, string) (TraceRecord, error)
-	GetUsageSummary               func(context.Context) (UsageSummary, error)
+	GetUsageSummary               func(context.Context, string) (UsageSummary, error)
 	ListUsageRecords              func(context.Context, string, int) ([]UsageRecordRow, error)
 	LookupAPIKey                  func(context.Context, string) (AuthLookupResult, error)
 	ListProjects                  func(context.Context) ([]ProjectInfo, error)
@@ -206,7 +206,7 @@ type Options struct {
 	AuthEnabled                   bool
 	APIKeys                       []string
 	AdminToken                    string
-	ModelAllowed                  func(string) bool
+	ModelAllowed                  func(projectID, model string) bool
 	BudgetEnabled                 bool
 	BudgetReserveMinorUnits       int64
 	BudgetGlobalLimitMinorUnits   int64
@@ -406,7 +406,8 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
 	}
-	if s.modelAllowed != nil && !s.modelAllowed(req.Model) {
+	projectID, _ := r.Context().Value(authProjectIDKey).(string)
+	if s.modelAllowed != nil && !s.modelAllowed(projectID, req.Model) {
 		writeAPIError(w, http.StatusForbidden, "access_denied", "model is not allowed")
 		return
 	}
@@ -444,7 +445,6 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusPaymentRequired, "budget_exceeded", err.Error())
 		return
 	}
-	projectID, _ := r.Context().Value(authProjectIDKey).(string)
 	resp, meta, err := s.gateway.ChatCompletion(r.Context(), projectID, chatReq)
 	if err != nil {
 		s.releaseBudget(hold)
@@ -640,7 +640,8 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
 	}
-	if s.modelAllowed != nil && !s.modelAllowed(req.Model) {
+	projectID, _ := r.Context().Value(authProjectIDKey).(string)
+	if s.modelAllowed != nil && !s.modelAllowed(projectID, req.Model) {
 		writeAPIError(w, http.StatusForbidden, "access_denied", "model is not allowed")
 		return
 	}
@@ -653,7 +654,6 @@ func (s *Server) handleEmbeddings(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusPaymentRequired, "budget_exceeded", err.Error())
 		return
 	}
-	projectID, _ := r.Context().Value(authProjectIDKey).(string)
 	resp, meta, err := s.gateway.Embeddings(r.Context(), projectID, req)
 	if err != nil {
 		s.releaseBudget(hold)
@@ -1002,7 +1002,11 @@ func (s *Server) handleUsageSummary(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "not_found", "usage store not configured")
 		return
 	}
-	summary, err := s.getUsageSummary(r.Context())
+	projectID := ""
+	if authProjectID, _ := r.Context().Value(authProjectIDKey).(string); authProjectID != "" {
+		projectID = authProjectID
+	}
+	summary, err := s.getUsageSummary(r.Context(), projectID)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to read usage summary")
 		return

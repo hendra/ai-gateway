@@ -32,7 +32,9 @@ func New(name, baseURL, apiKey string) *Provider {
 	allowLoopback := false
 	if u, err := url.Parse(baseURL); err == nil {
 		h := strings.ToLower(u.Hostname())
-		if h == "localhost" || h == "127.0.0.1" || h == "::1" { allowLoopback = true }
+		if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+			allowLoopback = true
+		}
 	}
 	return &Provider{name: name, baseURL: baseURL, apiKey: apiKey, client: &http.Client{Transport: netguard.NewTransport(netguard.Options{AllowLoopback: allowLoopback}), CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}}
 }

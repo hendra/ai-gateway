@@ -184,13 +184,23 @@ func (s *Store) GetTrace(ctx context.Context, requestID string) (TraceRecord, er
 type UsageSummary = storage.UsageSummary
 
 func (s *Store) UsageSummary(ctx context.Context) (UsageSummary, error) {
+	return s.UsageSummaryForProject(ctx, "")
+}
+
+func (s *Store) UsageSummaryForProject(ctx context.Context, projectID string) (UsageSummary, error) {
 	var out UsageSummary
-	err := s.DB.QueryRowContext(ctx, `
+	q := `
 		SELECT COUNT(*), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COALESCE(SUM(total_tokens),0),
 			COALESCE(SUM(CASE WHEN cost_known THEN estimated_cost_minor_units ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN cost_known THEN 1 ELSE 0 END),0),
 			COALESCE(SUM(CASE WHEN NOT cost_known THEN 1 ELSE 0 END),0)
-		FROM usage_records`).Scan(&out.Requests, &out.PromptTokens, &out.CompletionTokens, &out.TotalTokens, &out.CostMinorUnits, &out.PricedRequests, &out.UnpricedRequests)
+		FROM usage_records`
+	args := []any{}
+	if strings.TrimSpace(projectID) != "" {
+		q += ` WHERE project_id = $1`
+		args = append(args, projectID)
+	}
+	err := s.DB.QueryRowContext(ctx, q, args...).Scan(&out.Requests, &out.PromptTokens, &out.CompletionTokens, &out.TotalTokens, &out.CostMinorUnits, &out.PricedRequests, &out.UnpricedRequests)
 	return out, err
 }
 

@@ -59,8 +59,16 @@ type SecurityConfig struct {
 }
 
 type AccessConfig struct {
-	AllowedModels []string `yaml:"allowed_models"`
-	BlockedModels []string `yaml:"blocked_models"`
+	AllowedModels []string                       `yaml:"allowed_models"`
+	BlockedModels []string                       `yaml:"blocked_models"`
+	Projects      map[string]ProjectAccessPolicy `yaml:"projects"`
+}
+
+type ProjectAccessPolicy struct {
+	AllowedModels    []string `yaml:"allowed_models"`
+	BlockedModels    []string `yaml:"blocked_models"`
+	AllowedProviders []string `yaml:"allowed_providers"`
+	BlockedProviders []string `yaml:"blocked_providers"`
 }
 
 type ServerConfig struct {
@@ -166,6 +174,21 @@ func applyDefaults(cfg *Config) {
 	}
 	cfg.Access.AllowedModels = normalizeStringList(cfg.Access.AllowedModels)
 	cfg.Access.BlockedModels = normalizeStringList(cfg.Access.BlockedModels)
+	if cfg.Access.Projects != nil {
+		norm := make(map[string]ProjectAccessPolicy, len(cfg.Access.Projects))
+		for k, v := range cfg.Access.Projects {
+			k = strings.TrimSpace(k)
+			if k == "" {
+				continue
+			}
+			v.AllowedModels = normalizeStringList(v.AllowedModels)
+			v.BlockedModels = normalizeStringList(v.BlockedModels)
+			v.AllowedProviders = normalizeStringList(v.AllowedProviders)
+			v.BlockedProviders = normalizeStringList(v.BlockedProviders)
+			norm[k] = v
+		}
+		cfg.Access.Projects = norm
+	}
 	cfg.Security.MasterKey = strings.TrimSpace(cfg.Security.MasterKey)
 	cfg.Security.MasterKeyVersion = strings.TrimSpace(cfg.Security.MasterKeyVersion)
 	if cfg.Security.MasterKeyVersion == "" {
@@ -353,6 +376,10 @@ func normalizeStringList(in []string) []string {
 }
 
 func (c Config) ModelAllowed(model string) bool {
+	return c.ModelAllowedForProject("", model)
+}
+
+func (c Config) ModelAllowedForProject(projectID, model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if m == "" {
 		return false
@@ -362,11 +389,58 @@ func (c Config) ModelAllowed(model string) bool {
 			return false
 		}
 	}
+	if p, ok := c.Access.Projects[strings.TrimSpace(projectID)]; ok && strings.TrimSpace(projectID) != "" {
+		for _, b := range p.BlockedModels {
+			if strings.ToLower(b) == m {
+				return false
+			}
+		}
+		if len(p.AllowedModels) > 0 {
+			allowed := false
+			for _, a := range p.AllowedModels {
+				if strings.ToLower(a) == m {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return false
+			}
+		}
+	}
 	if len(c.Access.AllowedModels) == 0 {
 		return true
 	}
 	for _, a := range c.Access.AllowedModels {
 		if strings.ToLower(a) == m {
+			return true
+		}
+	}
+	return false
+}
+
+func (c Config) ProviderAllowedForProject(projectID, provider string) bool {
+	prov := strings.TrimSpace(provider)
+	if prov == "" {
+		return false
+	}
+	if strings.TrimSpace(projectID) == "" {
+		return true
+	}
+	p, ok := c.Access.Projects[strings.TrimSpace(projectID)]
+	if !ok {
+		return true
+	}
+	for _, b := range p.BlockedProviders {
+		if b == prov {
+			return false
+		}
+	}
+	if len(p.AllowedProviders) == 0 {
+		return true
+	}
+	for _, a := range p.AllowedProviders {
+		if a == prov {
 			return true
 		}
 	}

@@ -77,3 +77,39 @@ func TestProjectCredentialResolutionErrorDoesNotFallback(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestProjectProviderPolicyBlocksProvider(t *testing.T) {
+	cfg := config.Default()
+	cfg.Access.Projects = map[string]config.ProjectAccessPolicy{
+		"p1": {AllowedProviders: []string{"other-provider"}},
+	}
+	svc, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, meta, err := svc.ChatCompletion(context.Background(), "p1", providers.ChatRequest{Model: "default", Messages: []providers.ChatMessage{{Role: "user", Content: "hi"}}})
+	if err == nil {
+		t.Fatal("expected provider policy error")
+	}
+	if len(meta.Attempts) == 0 || meta.Attempts[0].Reason != "provider_not_allowed" {
+		t.Fatalf("attempts=%#v err=%v", meta.Attempts, err)
+	}
+}
+
+func TestProjectModelPolicyBlocksResolvedModel(t *testing.T) {
+	cfg := config.Default()
+	cfg.Access.Projects = map[string]config.ProjectAccessPolicy{
+		"p1": {BlockedModels: []string{"mock-model"}},
+	}
+	svc, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, meta, err := svc.ChatCompletion(context.Background(), "p1", providers.ChatRequest{Model: "default", Messages: []providers.ChatMessage{{Role: "user", Content: "hi"}}})
+	if err == nil {
+		t.Fatal("expected model policy error")
+	}
+	if len(meta.Attempts) == 0 || meta.Attempts[0].Reason != "model_not_allowed" {
+		t.Fatalf("attempts=%#v err=%v", meta.Attempts, err)
+	}
+}

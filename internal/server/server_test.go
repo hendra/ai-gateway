@@ -1,13 +1,13 @@
 package server
 
 import (
-	"errors"
 	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -766,7 +766,7 @@ func TestModelAllowlistBlocksDisallowedModel(t *testing.T) {
 		t.Fatalf("gateway.New: %v", err)
 	}
 	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
-	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, ModelAllowed: cfg.ModelAllowed})
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, ModelAllowed: cfg.ModelAllowedForProject})
 	body := `{"model":"other","messages":[{"role":"user","content":"Hello!"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -969,5 +969,108 @@ func TestAdminCredentialCRUDDoesNotExposeSecret(t *testing.T) {
 	}
 	if strings.Contains(w3.Body.String(), "sk-rotated") {
 		t.Fatalf("rotated secret leaked: %s", w3.Body.String())
+	}
+}
+
+func TestUsageSummaryScopedToAuthenticatedProject(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	var gotProject string
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		LookupAPIKey: func(_ context.Context, hash string) (AuthLookupResult, error) {
+			sum := sha256.Sum256([]byte("p1-key"))
+			if hash == hex.EncodeToString(sum[:]) {
+				return AuthLookupResult{Found: true, KeyID: "k1", ProjectID: "p1"}, nil
+			}
+			return AuthLookupResult{}, nil
+		},
+		GetUsageSummary: func(_ context.Context, projectID string) (UsageSummary, error) {
+			gotProject = projectID
+			return UsageSummary{Requests: 1}, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/v1/usage/summary", nil)
+	req.Header.Set("Authorization", "Bearer p1-key")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if gotProject != "p1" {
+		t.Fatalf("expected project scope p1, got %q", gotProject)
+	}
+}
+
+func TestUsageExportScopedToAuthenticatedProject(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	var gotProject string
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		LookupAPIKey: func(_ context.Context, hash string) (AuthLookupResult, error) {
+			sum := sha256.Sum256([]byte("p1-key"))
+			if hash == hex.EncodeToString(sum[:]) {
+				return AuthLookupResult{Found: true, KeyID: "k1", ProjectID: "p1"}, nil
+			}
+			return AuthLookupResult{}, nil
+		},
+		ListUsageRecords: func(_ context.Context, projectID string, _ int) ([]UsageRecordRow, error) {
+			gotProject = projectID
+			return []UsageRecordRow{{RequestID: "r1", ProjectID: "p1"}}, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/v1/usage/export?project_id=p2&format=json", nil)
+	req.Header.Set("Authorization", "Bearer p1-key")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if gotProject != "p1" {
+		t.Fatalf("expected forced project scope p1, got %q", gotProject)
+	}
+	if strings.Contains(w.Body.String(), `"project_id":"p2"`) {
+		t.Fatalf("cross-tenant leak: %s", w.Body.String())
+	}
+}
+
+func TestTraceGetRejectsCrossTenantProject(t *testing.T) {
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	srv := New(gw, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), Options{
+		Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second,
+		AuthEnabled: true,
+		LookupAPIKey: func(_ context.Context, hash string) (AuthLookupResult, error) {
+			sum := sha256.Sum256([]byte("p1-key"))
+			if hash == hex.EncodeToString(sum[:]) {
+				return AuthLookupResult{Found: true, KeyID: "k1", ProjectID: "p1"}, nil
+			}
+			return AuthLookupResult{}, nil
+		},
+		GetTrace: func(_ context.Context, id string) (TraceRecord, error) {
+			return TraceRecord{RequestID: id, ProjectID: "p2", AttemptsJSON: "[]"}, nil
+		},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/v1/traces/req-other", nil)
+	req.Header.Set("Authorization", "Bearer p1-key")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "p2") {
+		t.Fatalf("leaked other project: %s", w.Body.String())
 	}
 }

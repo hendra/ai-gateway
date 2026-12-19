@@ -227,3 +227,40 @@ access:
 		t.Fatalf("unexpected blocked list: %#v", cfg.Access.BlockedModels)
 	}
 }
+
+func TestProjectAccessPolicyModelAndProvider(t *testing.T) {
+	cfg := Default()
+	cfg.Access.BlockedModels = []string{"blocked-global"}
+	cfg.Access.Projects = map[string]ProjectAccessPolicy{
+		"p1": {AllowedModels: []string{"m1"}, AllowedProviders: []string{"prov1"}},
+		"p2": {BlockedProviders: []string{"prov2"}},
+	}
+	applyDefaults(&cfg)
+	if cfg.ModelAllowedForProject("p1", "m1") != true {
+		t.Fatal("p1 should allow m1")
+	}
+	if cfg.ModelAllowedForProject("p1", "m2") != false {
+		t.Fatal("p1 should block m2")
+	}
+	if cfg.ModelAllowedForProject("p2", "m2") != true {
+		t.Fatal("p2 inherits global allow")
+	}
+	if cfg.ModelAllowedForProject("p2", "blocked-global") != false {
+		t.Fatal("global block applies")
+	}
+	if cfg.ProviderAllowedForProject("p1", "prov1") != true {
+		t.Fatal("p1 allows prov1")
+	}
+	if cfg.ProviderAllowedForProject("p1", "prov2") != false {
+		t.Fatal("p1 blocks prov2")
+	}
+	if cfg.ProviderAllowedForProject("p2", "prov2") != false {
+		t.Fatal("p2 blocks prov2")
+	}
+	if cfg.ProviderAllowedForProject("p2", "prov1") != true {
+		t.Fatal("p2 allows prov1")
+	}
+	if cfg.ProviderAllowedForProject("", "prov2") != true {
+		t.Fatal("empty project allows by default")
+	}
+}

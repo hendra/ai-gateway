@@ -152,6 +152,16 @@ func (s *Service) ChatCompletion(ctx context.Context, projectID string, req prov
 	meta := ResultMeta{Route: resolutions[0].Route}
 	var lastErr error
 	for _, res := range resolutions {
+		if !s.cfg.ProviderAllowedForProject(projectID, res.Provider) {
+			lastErr = fmt.Errorf("provider %q is not allowed for this project", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "provider_not_allowed"})
+			continue
+		}
+		if !s.cfg.ModelAllowedForProject(projectID, res.Model) {
+			lastErr = fmt.Errorf("model %q is not allowed for this project", res.Model)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "model_not_allowed"})
+			continue
+		}
 		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
 			lastErr = fmt.Errorf("provider %q circuit breaker open", res.Provider)
 			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})
@@ -211,6 +221,16 @@ func (s *Service) ChatCompletionStream(ctx context.Context, projectID string, re
 	meta := ResultMeta{Route: resolutions[0].Route}
 	var lastErr error
 	for _, res := range resolutions {
+		if !s.cfg.ProviderAllowedForProject(projectID, res.Provider) {
+			lastErr = fmt.Errorf("provider %q is not allowed for this project", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "provider_not_allowed"})
+			continue
+		}
+		if !s.cfg.ModelAllowedForProject(projectID, res.Model) {
+			lastErr = fmt.Errorf("model %q is not allowed for this project", res.Model)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "model_not_allowed"})
+			continue
+		}
 		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
 			lastErr = fmt.Errorf("provider %q circuit breaker open", res.Provider)
 			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})
@@ -255,6 +275,16 @@ func (s *Service) Embeddings(ctx context.Context, projectID string, req provider
 	meta := ResultMeta{Route: resolutions[0].Route}
 	var lastErr error
 	for _, res := range resolutions {
+		if !s.cfg.ProviderAllowedForProject(projectID, res.Provider) {
+			lastErr = fmt.Errorf("provider %q is not allowed for this project", res.Provider)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "provider_not_allowed"})
+			continue
+		}
+		if !s.cfg.ModelAllowedForProject(projectID, res.Model) {
+			lastErr = fmt.Errorf("model %q is not allowed for this project", res.Model)
+			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "model_not_allowed"})
+			continue
+		}
 		if br := s.breakers[res.Provider]; br != nil && !br.Allow() {
 			lastErr = fmt.Errorf("provider %q circuit breaker open", res.Provider)
 			meta.Attempts = append(meta.Attempts, Attempt{Provider: res.Provider, Model: res.Model, Status: "skipped", Reason: "circuit_open"})

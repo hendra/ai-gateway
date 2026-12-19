@@ -72,7 +72,28 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 - This session (verified): config-level model allowlist/blocklist added (`access.allowed_models` / `access.blocked_models`, case-insensitive, blocklist wins) with server enforcement on chat+embeddings and tests. API key rotation workflow added (SQLite transactional rotate, admin `POST /v1/admin/keys/{id}/rotate`, CLI `keys rotate --id ...`, audit event, server/store tests). Admin session login/logout added (`POST /v1/admin/login`, `POST /v1/admin/logout`, in-memory session tokens accepted by admin auth middleware) with tests. Embedded dashboard replaced with a functional self-contained admin page (login, health, usage, projects, keys create/rotate/revoke, usage records, trace lookup, audit logs). Postgres storage adapter added (`internal/storage/postgres`, migrations 0001-0007, pgx driver) and wired into `start` + `keys` CLI. Shared storage contract test suite added (`internal/storage/contract_test.go`) and run against both SQLite and real Postgres (docker `postgres:16-alpine`, local container, `TEST_POSTGRES_DSN` env-gated) covering migrations/open, project/key create/lookup/list, key rotation+revocation, usage persistence+project filter, trace/audit persistence, budget reserve/settle/release idempotency, and concurrent reservation safety. SQLite `ReserveBudget` made idempotent for duplicate reservation IDs (matches Postgres). `CGO_ENABLED=0 go fmt/vet/test ./...` and Postgres-gated contract/integration tests passed.
 - Credential management (verified): `internal/secrets` AES-256-GCM with AAD-bound encryption, versioned keyring (active+older keys), and tests. DB schema/migrations 0008 added for `provider_credentials` (SQLite+Postgres+project copy). Store CRUD/rotate/revoke/active-lookup methods added to both stores and covered by shared contract tests (real Postgres+SQLite). `internal/credentials.Manager` encrypts on create/rotate and decrypts for resolution; never exposes plaintext. Admin API endpoints added (`GET/POST /v1/admin/credentials`, rotate/revoke) with audit logging and server test proving secrets are not returned.
 - Gateway credential resolution (verified): gateway now resolves upstream provider credentials per authenticated project via resolver (project ID from server auth context, never client-supplied). Decrypt/resolve happens per attempt; missing/revoked/undecryptable project credential fails the attempt (no silent cross-project fallback). Global config credentials remain policy-controlled (`security.allow_global_provider_credentials`, default true for backward compat). Gateway tests cover missing project credential denial when global disabled, project-scoped resolution, and resolution error no-fallback.
-- Still actionable next: per-project/provider/model authorization enforcement + negative isolation tests (usage/trace/budget/audit cross-tenant), Redis limiter/budget coordination (real client + env-gated tests), durable multi-instance budget proof, dashboard rebuild to React/Vite/Tailwind/shadcn source (dist as build output) with frontend tests, OTel/Prometheus/Grafana, CI/release/docs/benchmarks, full spec audit.
+- This session (2026-12-19, continued): verified in-progress tenant-isolation changes; `/v1/usage/summary` now scoped by authenticated project (server passes auth project; SQLite/Postgres `UsageSummaryForProject` added). Added negative cross-tenant server tests (usage summary/export forced to auth project; trace get returns not-found for other project). Implemented basic provider/model authorization (item 2 partial): config `access.projects.<id>` policies (`allowed_models/blocked_models/allowed_providers/blocked_providers`), project-aware model check in server, provider+resolved-model enforcement in gateway before attempt. Config/gateway tests added.
+- Verification (actual): `CGO_ENABLED=0 /usr/local/go/bin/gofmt -l` on changed Go files (clean after fmt), `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` clean, `CGO_ENABLED=0 /usr/local/go/bin/go test ./...` pass.
+
+## Still actionable next
+
+- Finish item 1/2 hardening: store/contract negative isolation tests for usage/trace/budget/audit across tenants; enforce project/provider/model policy on remaining read surfaces; admin cross-project policy docs/tests.
+- Redis distributed rate/concurrency limiting (real client, env-gated tests).
+- Multi-instance PostgreSQL budget verification.
+- Production React/TypeScript/Vite/Tailwind dashboard rebuild + frontend tests/E2E.
+- OpenTelemetry, Prometheus and Grafana.
+- Security hardening and secret redaction.
+- CI with real PostgreSQL and Redis services.
+- Production Docker builds.
+- Northflank Sandbox deployment preparation.
+- Astro + Tailwind marketing website.
+- Astro Starlight documentation.
+- SEO, AEO, GEO and CTR optimization.
+- Framework integration examples.
+- Reproducible performance benchmarks.
+- GoReleaser and release automation.
+- Multi-platform builds, SBOM and provenance.
+- Final security and specification-compliance audit.
 - Budget limitation: reserve is fixed per request (`reserve_per_request_minor_units`); unknown actual cost settles at reserved amount (conservative). Streaming settles conservatively. Server now prefers durable SQLite budget ledger callbacks when configured (reserve/settle/release, idempotent settle). Startup reconcile + stale-reservation expiry sweep and periodic 1m expiry worker added; TTL configurable via `budgets.reservation_ttl_sec` (default 600s). Still missing: richer reconciliation reporting, Postgres-backed accounting, and multi-instance consistency tests.
 - Adapter limitation: Anthropic/Gemini are minimal chat/stream mappers; embeddings and advanced provider features are not implemented.
 - Keep migrations in sync: `internal/storage/sqlite/migrations/` (embedded) and `migrations/sqlite/` (project copy).
