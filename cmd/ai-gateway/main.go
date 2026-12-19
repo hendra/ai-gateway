@@ -281,6 +281,10 @@ func runStart(args []string) {
 					os.Exit(1)
 				}
 			}
+			if err := store.ReconcileBudgetReservations(context.Background()); err != nil {
+				fmt.Fprintf(os.Stderr, "budget reconcile error: %v\n", err)
+				os.Exit(1)
+			}
 			expired, err := store.ExpireBudgetReservations(context.Background(), 10*time.Minute)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "budget expiry sweep error: %v\n", err)
@@ -289,6 +293,20 @@ func runStart(args []string) {
 			if expired > 0 {
 				log.Info("expired stale budget reservations", "count", expired)
 			}
+			go func() {
+				ticker := time.NewTicker(1 * time.Minute)
+				defer ticker.Stop()
+				for range ticker.C {
+					n, err := store.ExpireBudgetReservations(context.Background(), 10*time.Minute)
+					if err != nil {
+						log.Warn("budget expiry sweep failed", "error", err)
+						continue
+					}
+					if n > 0 {
+						log.Info("expired stale budget reservations", "count", n)
+					}
+				}
+			}()
 			reserveBudgetDB = func(ctx context.Context, id, scope string, amount int64) error {
 				return store.ReserveBudget(ctx, id, scope, amount)
 			}

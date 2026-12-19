@@ -510,6 +510,40 @@ func (s *Store) ReleaseBudget(ctx context.Context, reservationID string) error {
 	return tx.Commit()
 }
 
+func (s *Store) ReconcileBudgetReservations(ctx context.Context) error {
+	// Recompute reserved_minor_units from active reservations (crash recovery).
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT scope, COALESCE(SUM(amount_minor_units),0) FROM budget_reservations WHERE status='reserved' GROUP BY scope`)
+	if err != nil {
+		return err
+	}
+	active := map[string]int64{}
+	for rows.Next() {
+		var scope string
+		var sum int64
+		if err := rows.Scan(&scope, &sum); err != nil {
+			rows.Close()
+			return err
+		}
+		active[scope] = sum
+	}
+	rows.Close()
+	// zero scopes with no active reservations but nonzero reserved
+	if _, err := tx.ExecContext(ctx, `UPDATE budget_spend SET reserved_minor_units=0, updated_at=datetime('now') WHERE scope NOT IN (SELECT scope FROM budget_reservations WHERE status='reserved' GROUP BY scope) AND reserved_minor_units != 0`); err != nil {
+		return err
+	}
+	for scope, sum := range active {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO budget_spend(scope, spent_minor_units, reserved_minor_units) VALUES(?,0,?) ON CONFLICT(scope) DO UPDATE SET reserved_minor_units=excluded.reserved_minor_units, updated_at=datetime('now')`, scope, sum); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) ExpireBudgetReservations(ctx context.Context, olderThan time.Duration) (int64, error) {
 	// Expire stale reservations (crash recovery / abandoned requests).
 	cutoff := time.Now().UTC().Add(-olderThan).Format("2006-01-02 15:04:05")

@@ -1,9 +1,9 @@
 package sqlite
 
 import (
-	"time"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestOpenAndMigrate(t *testing.T) {
@@ -160,6 +160,36 @@ func TestBudgetReservationExpirySweep(t *testing.T) {
 		t.Fatalf("GetBudgetState: %v", err)
 	}
 	if st.ReservedMinorUnits != 0 || st.SpentMinorUnits != 0 {
+		t.Fatalf("state=%+v", st)
+	}
+}
+
+func TestBudgetReconcileReservations(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx := t.Context()
+	if err := s.UpsertBudgetLimit(ctx, "project:p1", 100); err != nil {
+		t.Fatalf("UpsertBudgetLimit: %v", err)
+	}
+	if err := s.ReserveBudget(ctx, "r1", "project:p1", 40); err != nil {
+		t.Fatalf("ReserveBudget: %v", err)
+	}
+	// simulate drift
+	if _, err := s.DB.ExecContext(ctx, `UPDATE budget_spend SET reserved_minor_units=999 WHERE scope='project:p1'`); err != nil {
+		t.Fatalf("drift: %v", err)
+	}
+	if err := s.ReconcileBudgetReservations(ctx); err != nil {
+		t.Fatalf("ReconcileBudgetReservations: %v", err)
+	}
+	st, err := s.GetBudgetState(ctx, "project:p1")
+	if err != nil {
+		t.Fatalf("GetBudgetState: %v", err)
+	}
+	if st.ReservedMinorUnits != 40 {
 		t.Fatalf("state=%+v", st)
 	}
 }
