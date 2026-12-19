@@ -290,11 +290,22 @@ func openPostgresTestStore(t *testing.T) *postgres.Store {
 	if dsn == "" {
 		t.Skip("TEST_POSTGRES_DSN not set")
 	}
-	adminDSN := dsn
-	dbName := "aigw_test_" + strings.ReplaceAll(fmt.Sprintf("%d", time.Now().UnixNano()), "-", "")
-	if strings.Contains(adminDSN, "/aigw_test") {
-		adminDSN = strings.Replace(adminDSN, "/aigw_test", "/postgres", 1)
+	// Derive an admin DSN by swapping the database name to "postgres", and a unique test DB.
+	// Supports DSNs like .../aigw?sslmode=disable or .../aigw_test?sslmode=disable.
+	base := dsn
+	q := ""
+	if i := strings.Index(base, "?"); i >= 0 {
+		q = base[i:]
+		base = base[:i]
 	}
+	slash := strings.LastIndex(base, "/")
+	if slash < 0 {
+		t.Fatalf("TEST_POSTGRES_DSN must include database name: %s", dsn)
+	}
+	adminDSN := base[:slash+1] + "postgres" + q
+	dbName := "aigw_test_" + strings.ReplaceAll(fmt.Sprintf("%d", time.Now().UnixNano()), "-", "")
+	testDSN := base[:slash+1] + dbName + q
+
 	admin, err := sql.Open("pgx", adminDSN)
 	if err != nil {
 		t.Fatalf("open admin: %v", err)
@@ -303,7 +314,6 @@ func openPostgresTestStore(t *testing.T) *postgres.Store {
 	if _, err := admin.ExecContext(context.Background(), `CREATE DATABASE `+dbName); err != nil {
 		t.Fatalf("create db: %v", err)
 	}
-	testDSN := strings.Replace(dsn, "/aigw_test", "/"+dbName, 1)
 	s, err := postgres.Open(testDSN)
 	if err != nil {
 		t.Fatalf("open: %v", err)
