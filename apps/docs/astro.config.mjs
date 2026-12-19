@@ -14,6 +14,7 @@ export default defineConfig({
           { label: 'Configuration', slug: 'configuration' },
           { label: 'API', slug: 'api' },
           { label: 'Security', slug: 'security' },
+          { label: 'Observability', slug: 'observability' },
           { label: 'Deployment', slug: 'deployment' },
         ]},
       ],

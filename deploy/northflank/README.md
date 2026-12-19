@@ -18,7 +18,8 @@ ai-gateway start --config /app/config.yaml
 
 ## Required config
 
-Mount or provide a config file at `/app/config.yaml`. At minimum set:
+The image includes a default container config at `/app/config.yaml` (`configs/config.container.yaml`) that binds `0.0.0.0:8080` and uses SQLite at `/app/data/ai-gateway.db`.
+For real deployments, override it with a mounted config or env-driven config. At minimum set:
 
 - `server.host: 0.0.0.0` (container)
 - `server.port: 8080`

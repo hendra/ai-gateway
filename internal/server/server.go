@@ -352,7 +352,7 @@ func New(gw *gateway.Service, log *slog.Logger, opts Options) *Server {
 		})
 	}
 
-	handler := withRequestID(withLogging(log, s.withAuth(s.withRateLimit(mux))))
+	handler := withSecurityHeaders(withRequestID(withLogging(log, s.withAuth(s.withRateLimit(mux)))))
 	s.http = &http.Server{
 		Addr:              opts.Addr,
 		Handler:           handler,
@@ -611,6 +611,15 @@ const authProjectIDKey contextKey = "auth_project_id"
 const authKeyIDKey contextKey = "auth_key_id"
 const authGlobalKey contextKey = "auth_global_key"
 const authAdminKey contextKey = "auth_admin"
+
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
 
 func withRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -30,6 +30,11 @@ routes:
     targets:
       - provider: mock
         model: mock-model
+  mock:
+    strategy: priority
+    targets:
+      - provider: mock
+        model: mock-model
 YAML
 CGO_ENABLED=0 /usr/local/go/bin/go build -o "$BIN" ./cmd/ai-gateway
 "$BIN" start --config "$CFG" >/tmp/opencode/aigw-bench.log 2>&1 &
