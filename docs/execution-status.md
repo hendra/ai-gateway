@@ -89,6 +89,8 @@ Branch: `main`
 - Dashboard hardening: added usage/audit filtering and limit controls (25/50/100/200), shown-count indicators, and manual Apply refresh; added `matchesFilter` util + frontend unit test.
 - Verified: `CGO_ENABLED=0 /usr/local/go/bin/go test ./internal/config -run TestTelemetry -count=1` passed; `CGO_ENABLED=0 /usr/local/go/bin/go test ./internal/server -run 'TestChatCompletionCreatesSpan|TestEmbeddingsCreatesSpan' -count=1` passed; `bun test src/utils.test.ts` passed (4 pass); `bun run build` in `apps/dashboard` passed.
 
+- Security hardening (partial): CSV usage export now escapes fields and clamps limit (1-1000); added `TestCSVEscape`. Verified `go vet ./...` and `go test ./...` pass.
+
 ## Exact next implementation task
 
-Security hardening pass: audit and fix remaining gaps (CSV export escaping/sanitization, request/authz edge cases, redaction/log review, SSRF/DNS-rebind verification notes, timeout/body-limit review), add targeted tests, then continue with docs/marketing SEO/AEO/GEO/CTR, examples smoke tests, benchmark artifact, GoReleaser/CI validation, and final spec-compliance audit.
+Continue security hardening and product completion: add authz/timeout/body-limit audit notes and any missing tests; expand docs/marketing sites (SEO/AEO/GEO/CTR, structured content), add framework integration smoke tests and reproducible benchmark artifact, validate GoReleaser config/CI workflow locally as far as possible, and produce final spec-compliance/security audit evidence.

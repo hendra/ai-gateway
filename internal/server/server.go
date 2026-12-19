@@ -1118,6 +1118,12 @@ func (s *Server) handleUsageExport(w http.ResponseWriter, r *http.Request) {
 	if v := strings.TrimSpace(r.URL.Query().Get("limit")); v != "" {
 		fmt.Sscanf(v, "%d", &limit)
 	}
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
 	rows, err := s.listUsageRecords(r.Context(), projectID, limit)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "server_error", "failed to read usage records")
@@ -1130,11 +1136,21 @@ func (s *Server) handleUsageExport(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintln(w, "request_id,project_id,provider,model,prompt_tokens,completion_tokens,total_tokens,estimated_cost_minor_units,cost_known,currency,outcome,simulated,created_at")
 		for _, row := range rows {
 			_, _ = fmt.Fprintf(w, "%s,%s,%s,%s,%d,%d,%d,%d,%t,%s,%s,%t,%s\n",
-				row.RequestID, row.ProjectID, row.Provider, row.Model, row.PromptTokens, row.CompletionTokens, row.TotalTokens, row.CostMinorUnits, row.CostKnown, row.Currency, row.Outcome, row.Simulated, row.CreatedAt)
+				csvEscape(row.RequestID), csvEscape(row.ProjectID), csvEscape(row.Provider), csvEscape(row.Model), row.PromptTokens, row.CompletionTokens, row.TotalTokens, row.CostMinorUnits, row.CostKnown, csvEscape(row.Currency), csvEscape(row.Outcome), row.Simulated, csvEscape(row.CreatedAt))
 		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": rows})
+}
+
+func csvEscape(v string) string {
+	if v == "" {
+		return ""
+	}
+	if strings.ContainsAny(v, ",\"\n\r") {
+		return "\"" + strings.ReplaceAll(v, "\"", "\"\"") + "\""
+	}
+	return v
 }
 
 func (s *Server) audit(ctx context.Context, action, targetType, targetID, projectID string, meta map[string]any) {
