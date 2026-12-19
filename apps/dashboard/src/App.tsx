@@ -54,6 +54,10 @@ export function App() {
   const [audits, setAudits] = useState<Audit[]>([])
   const [traceId, setTraceId] = useState('')
   const [trace, setTrace] = useState<any>(null)
+  const [usageFilter, setUsageFilter] = useState('')
+  const [auditFilter, setAuditFilter] = useState('')
+  const [usageLimit, setUsageLimit] = useState('50')
+  const [auditLimit, setAuditLimit] = useState('50')
   const [newProject, setNewProject] = useState({ id: '', name: '' })
   const [newKey, setNewKey] = useState({ project_id: '', name: '', ttl_hours: '720' })
   const [newCred, setNewCred] = useState({ project_id: '', provider: '', name: '', secret: '' })
@@ -83,8 +87,8 @@ export function App() {
       api<{data: Project[]}>('/v1/admin/projects', {}, token),
       api<{data: KeyInfo[]}>('/v1/admin/keys', {}, token),
       api<{data: Credential[]}>('/v1/admin/credentials', {}, token),
-      api<{data: UsageRow[]}>('/v1/usage/export?format=json&limit=50', {}, token),
-      api<{data: Audit[]}>('/v1/admin/audit-logs?limit=50', {}, token),
+      api<{data: UsageRow[]}>(`/v1/usage/export?format=json&limit=${encodeURIComponent(usageLimit||'50')}`, {}, token),
+      api<{data: Audit[]}>(`/v1/admin/audit-logs?limit=${encodeURIComponent(auditLimit||'50')}`, {}, token),
       api<Summary>('/v1/usage/summary', {}, token),
     ])
     const [p, k, c, u, a, s] = results
@@ -330,8 +334,26 @@ export function App() {
 
             {tab === 'Usage' && (
               <Card title="Recent usage records">
+                <div className="flex flex-wrap gap-3 mb-4 items-end">
+                  <label className="block text-sm">Filter
+                    <input className="mt-1 w-64 px-3 py-2 rounded bg-slate-950 border border-slate-700 text-sm" value={usageFilter} onChange={e => setUsageFilter(e.target.value)} placeholder="project, provider, model, outcome" />
+                  </label>
+                  <label className="block text-sm">Limit
+                    <select className="mt-1 px-3 py-2 rounded bg-slate-950 border border-slate-700 text-sm" value={usageLimit} onChange={e => setUsageLimit(e.target.value)}>
+                      {['25','50','100','200'].map(n => <option key={n} value={n}>{n}</option>)}
+                    </select>
+                  </label>
+                  <button onClick={() => refreshAll().catch(fail)} className="px-3 py-2 rounded text-sm bg-slate-800 hover:bg-slate-700">Apply</button>
+                  <span className="text-xs text-slate-400 ml-auto">{usage.filter(u => {
+                    const q = usageFilter.trim().toLowerCase(); if (!q) return true;
+                    return [u.request_id,u.project_id,u.provider,u.model,u.outcome].some(v => (v||'').toLowerCase().includes(q));
+                  }).length} shown</span>
+                </div>
                 <Table headers={['Time', 'Request', 'Project', 'Provider/Model', 'Tokens', 'Cost (minor)', 'Outcome']}>
-                  {usage.map(u => (
+                  {usage.filter(u => {
+                    const q = usageFilter.trim().toLowerCase(); if (!q) return true;
+                    return [u.request_id,u.project_id,u.provider,u.model,u.outcome].some(v => (v||'').toLowerCase().includes(q));
+                  }).map(u => (
                     <tr key={u.request_id + u.created_at} className="border-t border-slate-800">
                       <td className="py-2 pr-3 text-xs text-slate-400">{fmtDate(u.created_at)}</td>
                       <td className="py-2 pr-3 font-mono text-xs">{u.request_id}</td>
@@ -342,7 +364,10 @@ export function App() {
                       <td className="py-2 pr-3 text-xs">{u.outcome}</td>
                     </tr>
                   ))}
-                  {usage.length === 0 && <Empty cols={7} />}
+                  {usage.filter(u => {
+                    const q = usageFilter.trim().toLowerCase(); if (!q) return true;
+                    return [u.request_id,u.project_id,u.provider,u.model,u.outcome].some(v => (v||'').toLowerCase().includes(q));
+                  }).length === 0 && <Empty cols={7} />}
                 </Table>
               </Card>
             )}
@@ -363,8 +388,20 @@ export function App() {
 
             {tab === 'Audit' && (
               <Card title="Audit logs">
+                <div className="flex flex-wrap gap-3 mb-4 items-end">
+                  <label className="block text-sm">Filter
+                    <input className="mt-1 w-64 px-3 py-2 rounded bg-slate-950 border border-slate-700 text-sm" value={auditFilter} onChange={e => setAuditFilter(e.target.value)} placeholder="action, project, target" />
+                  </label>
+                  <label className="block text-sm">Limit
+                    <select className="mt-1 px-3 py-2 rounded bg-slate-950 border border-slate-700 text-sm" value={auditLimit} onChange={e => setAuditLimit(e.target.value)}>
+                      {['25','50','100','200'].map(n => <option key={n} value={n}>{n}</option>)}
+                    </select>
+                  </label>
+                  <button onClick={() => refreshAll().catch(fail)} className="px-3 py-2 rounded text-sm bg-slate-800 hover:bg-slate-700">Apply</button>
+                  <span className="text-xs text-slate-400 ml-auto">{audits.filter(a => { const q=auditFilter.trim().toLowerCase(); if(!q) return true; return [a.action,a.project_id,a.target_type,a.target_id,a.actor_type].some(v => (v||'').toLowerCase().includes(q)); }).length} shown</span>
+                </div>
                 <Table headers={['Time', 'Action', 'Target', 'Project', 'Actor', 'Metadata']}>
-                  {audits.map(a => (
+                  {audits.filter(a => { const q=auditFilter.trim().toLowerCase(); if(!q) return true; return [a.action,a.project_id,a.target_type,a.target_id,a.actor_type].some(v => (v||'').toLowerCase().includes(q)); }).map(a => (
                     <tr key={a.id} className="border-t border-slate-800 align-top">
                       <td className="py-2 pr-3 text-xs text-slate-400 whitespace-nowrap">{fmtDate(a.created_at)}</td>
                       <td className="py-2 pr-3 text-xs font-mono">{a.action}</td>
@@ -374,7 +411,7 @@ export function App() {
                       <td className="py-2 pr-3 text-xs text-slate-400 max-w-md truncate" title={a.metadata_json}>{a.metadata_json}</td>
                     </tr>
                   ))}
-                  {audits.length === 0 && <Empty cols={6} />}
+                  {audits.filter(a => { const q=auditFilter.trim().toLowerCase(); if(!q) return true; return [a.action,a.project_id,a.target_type,a.target_id,a.actor_type].some(v => (v||'').toLowerCase().includes(q)); }).length === 0 && <Empty cols={6} />}
                 </Table>
               </Card>
             )}

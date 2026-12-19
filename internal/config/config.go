@@ -191,10 +191,18 @@ func applyDefaults(cfg *Config) {
 	cfg.Telemetry.OTEL.Endpoint = strings.TrimSpace(cfg.Telemetry.OTEL.Endpoint)
 	cfg.Telemetry.OTEL.ServiceName = strings.TrimSpace(cfg.Telemetry.OTEL.ServiceName)
 	if cfg.Telemetry.OTEL.ServiceName == "" {
-		cfg.Telemetry.OTEL.ServiceName = "ai-gateway"
+		if v := strings.TrimSpace(os.Getenv("OTEL_SERVICE_NAME")); v != "" {
+			cfg.Telemetry.OTEL.ServiceName = v
+		} else {
+			cfg.Telemetry.OTEL.ServiceName = "ai-gateway"
+		}
 	}
 	if cfg.Telemetry.OTEL.Enabled && cfg.Telemetry.OTEL.Endpoint == "" {
-		cfg.Telemetry.OTEL.Endpoint = "localhost:4318"
+		if v := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")); v != "" {
+			cfg.Telemetry.OTEL.Endpoint = v
+		} else {
+			cfg.Telemetry.OTEL.Endpoint = "localhost:4318"
+		}
 	}
 	cfg.Access.AllowedModels = normalizeStringList(cfg.Access.AllowedModels)
 	cfg.Access.BlockedModels = normalizeStringList(cfg.Access.BlockedModels)

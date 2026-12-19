@@ -284,6 +284,8 @@ func TestProjectAccessPolicyModelAndProvider(t *testing.T) {
 }
 
 func TestTelemetryOTELValidation(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_SERVICE_NAME", "")
 	cfg := Default()
 	cfg.Telemetry.OTEL.Enabled = true
 	cfg.Telemetry.OTEL.Endpoint = "localhost:4318"
@@ -307,5 +309,22 @@ func TestTelemetryOTELValidation(t *testing.T) {
 	applyDefaults(&urlCfg)
 	if err := urlCfg.Validate(); err != nil {
 		t.Fatalf("expected valid URL endpoint: %v", err)
+	}
+}
+
+func TestTelemetryOTELEnvFallback(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318/v1/traces")
+	t.Setenv("OTEL_SERVICE_NAME", "my-gateway")
+	cfg := Default()
+	cfg.Telemetry.OTEL.Enabled = true
+	applyDefaults(&cfg)
+	if cfg.Telemetry.OTEL.Endpoint != "http://collector:4318/v1/traces" {
+		t.Fatalf("endpoint=%q", cfg.Telemetry.OTEL.Endpoint)
+	}
+	if cfg.Telemetry.OTEL.ServiceName != "my-gateway" {
+		t.Fatalf("service_name=%q", cfg.Telemetry.OTEL.ServiceName)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("validate: %v", err)
 	}
 }

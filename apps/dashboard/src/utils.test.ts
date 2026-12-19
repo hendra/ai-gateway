@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { fmtDate, isAuthError, parseTTL } from './utils'
+import { fmtDate, isAuthError, parseTTL, matchesFilter } from './utils'
 
 describe('utils', () => {
   test('fmtDate formats timestamps', () => {
@@ -15,5 +15,10 @@ describe('utils', () => {
     expect(parseTTL('720')).toBe(720)
     expect(parseTTL('-1')).toBe(0)
     expect(parseTTL('abc')).toBe(0)
+  })
+  test('matchesFilter matches case-insensitively', () => {
+    expect(matchesFilter(['OpenAI', 'gpt-4o'], 'openai')).toBe(true)
+    expect(matchesFilter(['OpenAI', 'gpt-4o'], 'claude')).toBe(false)
+    expect(matchesFilter(['anything'], '')).toBe(true)
   })
 })

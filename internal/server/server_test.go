@@ -1265,7 +1265,7 @@ func TestChatCompletionCreatesSpan(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, Tracer: tp.Tracer("test")})
 
-	body := `{"model":"default","messages":[{"role":"user","content":"Hello!"}]}`
+	body := `{"model":"default","messages":[{"role":"user","content":"Hello secret prompt!"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -1277,12 +1277,57 @@ func TestChatCompletionCreatesSpan(t *testing.T) {
 	spans := exporter.GetSpans()
 	found := false
 	for _, sp := range spans {
-		if sp.Name == "gateway.chat_completions" {
+		if sp.Name != "gateway.chat_completions" {
+			continue
+		}
+		found = true
+		for _, attr := range sp.Attributes {
+			k := string(attr.Key)
+			v := attr.Value.Emit()
+			if strings.Contains(strings.ToLower(k), "prompt") || strings.Contains(strings.ToLower(k), "message") || strings.Contains(strings.ToLower(k), "authorization") {
+				t.Fatalf("span attribute %q must not contain sensitive key", k)
+			}
+			if strings.Contains(v, "secret prompt") || strings.Contains(v, "Bearer") {
+				t.Fatalf("span attribute %q leaked sensitive value: %s", k, v)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected gateway.chat_completions span, got %d spans", len(spans))
+	}
+}
+
+func TestEmbeddingsCreatesSpan(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+	cfg := config.Default()
+	gw, err := gateway.New(cfg)
+	if err != nil {
+		t.Fatalf("gateway.New: %v", err)
+	}
+	log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	srv := New(gw, log, Options{Addr: "127.0.0.1:0", ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, Tracer: tp.Tracer("test")})
+
+	body := `{"model":"default","input":"hello"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	spans := exporter.GetSpans()
+	found := false
+	for _, sp := range spans {
+		if sp.Name == "gateway.embeddings" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatalf("expected gateway.chat_completions span, got %d spans", len(spans))
+		t.Fatalf("expected gateway.embeddings span, got %d spans", len(spans))
 	}
 }

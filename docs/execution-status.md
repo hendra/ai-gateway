@@ -83,13 +83,12 @@ Branch: `main`
 
 ## Completed in this continuation
 
-- Added minimal OpenTelemetry trace export wiring (config-driven OTLP/HTTP endpoint, no-op when disabled) in `internal/telemetry` with unit tests.
-- Added OTEL config validation/defaults (`telemetry.otel.*`) and updated `configs/config.example.yaml`.
-- Wired telemetry init/shutdown in `cmd/ai-gateway/main.go` and passed tracer into server.
-- Added minimal request-span instrumentation for chat completions and embeddings handlers (model/stream/provider/outcome attributes, no prompt/key payloads).
-- Added server span test (`TestChatCompletionCreatesSpan`) using in-memory OTEL exporter.
-- Verification (this continuation): `CGO_ENABLED=0 /usr/local/go/bin/gofmt -w ...` (touched Go files), `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` passed, `CGO_ENABLED=0 /usr/local/go/bin/go test ./...` passed, `CGO_ENABLED=0 /usr/local/go/bin/go test ./internal/server -run TestChatCompletionCreatesSpan -count=1` passed.
+- OTEL/observability hardening: added OTEL env fallbacks (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`) when enabled config values are unset; added config test.
+- Added embeddings span test and strengthened chat span test to assert no prompt/message/authorization attributes are emitted.
+- Added `docs/observability.md` (logs/metrics/traces, auth, cardinality/redaction notes, limitations).
+- Dashboard hardening: added usage/audit filtering and limit controls (25/50/100/200), shown-count indicators, and manual Apply refresh; added `matchesFilter` util + frontend unit test.
+- Verified: `CGO_ENABLED=0 /usr/local/go/bin/go test ./internal/config -run TestTelemetry -count=1` passed; `CGO_ENABLED=0 /usr/local/go/bin/go test ./internal/server -run 'TestChatCompletionCreatesSpan|TestEmbeddingsCreatesSpan' -count=1` passed; `bun test src/utils.test.ts` passed (4 pass); `bun run build` in `apps/dashboard` passed.
 
 ## Exact next implementation task
 
-Harden OTEL/observability: add config/docs for OTEL env/service metadata as needed, add a server test asserting spans are created with a test tracer provider, and review metrics label cardinality/redaction; then continue with dashboard hardening (pagination/filtering/error states) and security hardening audit.
+Security hardening pass: audit and fix remaining gaps (CSV export escaping/sanitization, request/authz edge cases, redaction/log review, SSRF/DNS-rebind verification notes, timeout/body-limit review), add targeted tests, then continue with docs/marketing SEO/AEO/GEO/CTR, examples smoke tests, benchmark artifact, GoReleaser/CI validation, and final spec-compliance audit.

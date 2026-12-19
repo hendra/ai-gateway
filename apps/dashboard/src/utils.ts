@@ -12,3 +12,9 @@ export function parseTTL(v: string): number {
   if (!Number.isFinite(n) || n < 0) return 0
   return Math.floor(n)
 }
+
+export function matchesFilter(haystack: string[], needle: string): boolean {
+  const q = needle.trim().toLowerCase()
+  if (!q) return true
+  return haystack.some(v => (v || '').toLowerCase().includes(q))
+}
