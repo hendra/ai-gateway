@@ -76,7 +76,7 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 ## Still actionable next (exact)
 
 1. [done this session] **Redis limiter wired into runtime (item 4)**: config now supports `server.max_concurrency`, `storage.redis_addr/password/db`; `start` constructs Redis limiter when redis addr configured, else in-memory limiter when limits configured; server uses limiter interface for RPM + concurrency acquire/release on chat/embeddings. Server tests added for limiter denial path. Redis integration test passed (`TEST_REDIS_ADDR=127.0.0.1:56379`, docker redis:7-alpine).
-2. **Multi-instance PostgreSQL budget verification (item 5)**: add env-gated integration test that runs two gateway/server instances against same Postgres and proves budget reservation/settle is atomic (no over-spend). Use real Postgres container.
+2. [done this session] **Multi-instance PostgreSQL budget verification (item 5)**: added env-gated integration test `tests/budget_multiinstance_test.go` using two Postgres store handles against same DB; concurrent reservations prove no over-spend and accounting matches (`TEST_POSTGRES_DSN=postgres://postgres:postgres@127.0.0.1:55432/aigw_test?sslmode=disable`, PASS).
 3. **Provider/model authz hardening (items 1-2 remaining)**: add store-level negative isolation tests for budget/audit/project boundaries where missing; ensure admin cross-project behavior documented; confirm trace/usage responses never leak secrets.
 4. **Production dashboard (items 6-7)**: rebuild `apps/dashboard` as real React+TS+Vite+Tailwind app with API integration (login, projects, keys, credentials, usage, traces, audit, health), add frontend unit tests and browser E2E tests.
 5. **Observability (item 8)**: add OpenTelemetry traces/metrics export, Prometheus metrics hardening, Grafana dashboard/config.
@@ -86,4 +86,4 @@ HEAD: `0b25a79` (local) / pushed to `origin/main` through `1bc5b8e`+ later commi
 9. **Docs/marketing/examples (items 13-16)**: Astro+Tailwind marketing site, Astro Starlight docs, SEO/AEO/GEO/CTR, framework integration examples.
 10. **Benchmarks/release/audit (items 17-20)**: reproducible benchmarks, GoReleaser + multi-platform/SBOM/provenance, final security/spec-compliance audit.
 
-**Exact next implementation task:** add env-gated multi-instance PostgreSQL budget verification test (two server instances, same Postgres, concurrent requests) proving no over-spend; then fix any race/atomicity issues found.
+**Exact next implementation task:** harden provider/model/project authorization and tenant isolation (items 1-3): add store-level negative isolation tests for budget/audit/project boundaries where missing, confirm admin cross-project behavior is documented, and ensure trace/usage/audit responses never leak secrets across tenants.
