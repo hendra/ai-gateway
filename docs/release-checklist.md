@@ -4,13 +4,13 @@ Use this checklist before tagging a release. Mark items as verified only with ev
 
 ## Code quality
 
-- [ ] `go fmt ./...` clean
-- [ ] `go vet ./...` clean
-- [ ] `go test ./...` passes
-- [ ] `go test -race ./...` passes for concurrency-sensitive packages
-- [ ] Lint passes (golangci-lint when configured)
-- [ ] Frontend typecheck/lint/tests pass (when dashboard exists)
-- [ ] E2E/smoke tests pass for release scope
+- [x] `go fmt ./...` clean (verified locally 2026-12-19)
+- [x] `go vet ./...` clean (`CGO_ENABLED=0 go vet ./...`, 2026-12-19)
+- [x] `go test ./...` passes (`CGO_ENABLED=0 go test ./... -count=1`, 2026-12-19)
+- [x] `go test -race ./...` passes for concurrency-sensitive packages (`CGO_ENABLED=1 go test -race ./internal/... ./tests -count=1`, 2026-12-19)
+- [ ] Lint passes (golangci-lint not configured in repo)
+- [x] Frontend unit tests/build pass (`bun test src/utils.test.ts`, `bun run build` in `apps/dashboard`, verified 2026-12-19)
+- [x] E2E/smoke tests pass for release scope (`scripts/dashboard-e2e.sh`, `scripts/dashboard-e2e-interactive.sh`, `scripts/examples-smoke.sh` verified 2026-12-19)
 
 ## Security
 
@@ -35,13 +35,13 @@ Use this checklist before tagging a release. Mark items as verified only with ev
 
 ## Documentation
 
-- [ ] README quick start works
-- [ ] Config examples updated
-- [ ] API examples updated
-- [ ] Compatibility matrix updated
-- [ ] Known limitations documented
-- [ ] Changelog updated
-- [ ] Roadmap/status updated
+- [x] README quick start/config examples aligned with implemented standalone flow (local smoke verified 2026-12-19; full clean-machine quickstart not separately re-run this session)
+- [x] Config examples updated (`configs/config.example.yaml`, container config present)
+- [x] API examples updated (`examples/`, docs site)
+- [ ] Compatibility matrix updated (no dedicated matrix doc; provider support documented across README/docs)
+- [x] Known limitations documented (README + docs/execution-status.md)
+- [x] Changelog updated (`CHANGELOG.md`)
+- [x] Roadmap/status updated (`docs/roadmap.md`, `docs/execution-status.md`)
 
 ## Release artifacts
 

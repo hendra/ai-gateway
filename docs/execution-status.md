@@ -74,6 +74,16 @@ Branch: `main`
 - Multi-platform compilation uncertainty: resolved (goreleaser snapshot built all target archives).
 - SBOM generation uncertainty: resolved locally (syft + goreleaser snapshot produced SBOMs). Provenance remains GitHub-action-only.
 
+## Completed / verified this session (2026-12-19, local continuation)
+
+- `gofmt` check clean (Go files).
+- `CGO_ENABLED=0 /usr/local/go/bin/go vet ./...` passed.
+- `CGO_ENABLED=0 /usr/local/go/bin/go test ./... -count=1` passed.
+- `CGO_ENABLED=1 /usr/local/go/bin/go test -race ./internal/... ./tests -count=1` passed.
+- Updated stale `README.md` to reflect implemented capabilities, security defaults, verification commands, and known limitations.
+- Added `CHANGELOG.md` (Unreleased, evidence-based).
+- Updated `docs/release-checklist.md` with locally verified evidence markers.
+
 ## Exact next implementation task
 
-If GitHub/platform access is provided: run CI on GitHub, cut/tag release to exercise release workflow + provenance, provision Northflank sandbox with real secrets and validate `/healthz` + auth + Postgres/Redis mode. If staying local-only: only new actionable work is product-scope dashboard expansion or external-provider contract tests when credentials are available; otherwise keep evidence/docs current.
+If GitHub/platform access is provided: run CI on GitHub, cut/tag release to exercise release workflow + provenance, provision Northflank sandbox with real secrets and validate `/healthz` + auth + Postgres/Redis mode. If staying local-only: no further independent code-feature work identified without product decisions/external access; keep evidence/docs current and run env-gated provider/Postgres/Redis checks when credentials/services are available.
