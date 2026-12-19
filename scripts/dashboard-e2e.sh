@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="/tmp/opencode/ai-gateway-e2e"
+CFG="/tmp/opencode/aigw-dashboard-e2e.yaml"
+DB="/tmp/opencode/aigw-dashboard-e2e.db"
+LOG="/tmp/opencode/aigw-dashboard-e2e.log"
+ADDR="127.0.0.1:18099"
+
+rm -f "$DB" "$LOG"
+cat > "$CFG" <<YAML
+server:
+  host: 127.0.0.1
+  port: 18099
+admin:
+  token: "test-admin-token"
+storage:
+  driver: sqlite
+  dsn: "$DB"
+providers:
+  mock:
+    type: mock
+    model: mock-model
+routes:
+  default:
+    strategy: priority
+    targets:
+      - provider: mock
+        model: mock-model
+YAML
+
+CGO_ENABLED=0 /usr/local/go/bin/go build -o "$BIN" "$ROOT/cmd/ai-gateway"
+"$BIN" start --config "$CFG" >"$LOG" 2>&1 &
+PID=$!
+cleanup() { kill "$PID" >/dev/null 2>&1 || true; wait "$PID" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
+for i in $(seq 1 50); do
+  if curl -sf "http://$ADDR/healthz" >/dev/null; then break; fi
+  sleep 0.2
+done
+curl -sf "http://$ADDR/healthz" | grep -q '"status":"ok"'
+
+DOM=$(google-chrome --headless=new --no-sandbox --disable-gpu --virtual-time-budget=3000 --dump-dom "http://$ADDR/dashboard/" 2>/dev/null)
+echo "$DOM" | grep -q "AI Gateway"
+echo "$DOM" | grep -q "Admin login"
+echo "dashboard-e2e: ok"
