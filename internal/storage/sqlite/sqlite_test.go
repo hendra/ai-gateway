@@ -183,7 +183,7 @@ func TestBudgetReconcileReservations(t *testing.T) {
 	if _, err := s.DB.ExecContext(ctx, `UPDATE budget_spend SET reserved_minor_units=999 WHERE scope='project:p1'`); err != nil {
 		t.Fatalf("drift: %v", err)
 	}
-	if err := s.ReconcileBudgetReservations(ctx); err != nil {
+	if _, err := s.ReconcileBudgetReservations(ctx); err != nil {
 		t.Fatalf("ReconcileBudgetReservations: %v", err)
 	}
 	st, err := s.GetBudgetState(ctx, "project:p1")

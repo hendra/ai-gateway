@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ai-gateway/ai-gateway/internal/storage"
 	_ "modernc.org/sqlite"
 )
 
@@ -112,20 +113,7 @@ func extractUp(sqlText string) string {
 	return strings.TrimSpace(up)
 }
 
-type UsageRecord struct {
-	RequestID        string
-	ProjectID        string
-	Provider         string
-	Model            string
-	PromptTokens     int
-	CompletionTokens int
-	TotalTokens      int
-	CostMinorUnits   int64
-	CostKnown        bool
-	Currency         string
-	Outcome          string
-	Simulated        bool
-}
+type UsageRecord = storage.UsageRecord
 
 func (s *Store) RecordUsage(ctx context.Context, r UsageRecord) error {
 	if r.Currency == "" {
@@ -159,16 +147,7 @@ func (s *Store) RecordUsage(ctx context.Context, r UsageRecord) error {
 	return err
 }
 
-type TraceRecord struct {
-	RequestID      string
-	ProjectID      string
-	Route          string
-	RequestedModel string
-	Provider       string
-	Model          string
-	Outcome        string
-	AttemptsJSON   string
-}
+type TraceRecord = storage.TraceRecord
 
 func (s *Store) RecordTrace(ctx context.Context, t TraceRecord) error {
 	_, err := s.DB.ExecContext(ctx, `
@@ -189,15 +168,7 @@ func (s *Store) GetTrace(ctx context.Context, requestID string) (TraceRecord, er
 	return t, err
 }
 
-type UsageSummary struct {
-	Requests         int64 `json:"requests"`
-	PromptTokens     int64 `json:"prompt_tokens"`
-	CompletionTokens int64 `json:"completion_tokens"`
-	TotalTokens      int64 `json:"total_tokens"`
-	CostMinorUnits   int64 `json:"estimated_cost_minor_units"`
-	PricedRequests   int64 `json:"priced_requests"`
-	UnpricedRequests int64 `json:"unpriced_requests"`
-}
+type UsageSummary = storage.UsageSummary
 
 func (s *Store) UsageSummary(ctx context.Context) (UsageSummary, error) {
 	var out UsageSummary
@@ -214,16 +185,7 @@ func (s *Store) UsageSummary(ctx context.Context) (UsageSummary, error) {
 	return out, err
 }
 
-type APIKey struct {
-	ID        string
-	ProjectID string
-	Name      string
-	Prefix    string
-	KeyHash   string
-	CreatedAt string
-	RevokedAt string
-	ExpiresAt string
-}
+type APIKey = storage.APIKey
 
 func (s *Store) CreateProject(ctx context.Context, id, name string) error {
 	_, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO projects(id,name) VALUES(?,?)`, id, name)
@@ -328,11 +290,7 @@ func nullIfEmpty(v string) any {
 	return v
 }
 
-type Project struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	CreatedAt string `json:"created_at"`
-}
+type Project = storage.Project
 
 func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, created_at FROM projects ORDER BY created_at DESC`)
@@ -351,17 +309,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	return out, rows.Err()
 }
 
-type AuditLog struct {
-	ID         string `json:"id"`
-	ActorType  string `json:"actor_type"`
-	ActorID    string `json:"actor_id"`
-	Action     string `json:"action"`
-	TargetType string `json:"target_type"`
-	TargetID   string `json:"target_id"`
-	ProjectID  string `json:"project_id"`
-	Metadata   string `json:"metadata_json"`
-	CreatedAt  string `json:"created_at"`
-}
+type AuditLog = storage.AuditLog
 
 func (s *Store) RecordAuditLog(ctx context.Context, a AuditLog) error {
 	if a.Metadata == "" {
@@ -395,21 +343,7 @@ func (s *Store) ListAuditLogs(ctx context.Context, limit int) ([]AuditLog, error
 	return out, rows.Err()
 }
 
-type UsageRecordRow struct {
-	RequestID        string `json:"request_id"`
-	ProjectID        string `json:"project_id"`
-	Provider         string `json:"provider"`
-	Model            string `json:"model"`
-	PromptTokens     int64  `json:"prompt_tokens"`
-	CompletionTokens int64  `json:"completion_tokens"`
-	TotalTokens      int64  `json:"total_tokens"`
-	CostMinorUnits   int64  `json:"estimated_cost_minor_units"`
-	CostKnown        bool   `json:"cost_known"`
-	Currency         string `json:"currency"`
-	Outcome          string `json:"outcome"`
-	Simulated        bool   `json:"simulated"`
-	CreatedAt        string `json:"created_at"`
-}
+type UsageRecordRow = storage.UsageRecordRow
 
 func (s *Store) ListUsageRecords(ctx context.Context, projectID string, limit int) ([]UsageRecordRow, error) {
 	if limit <= 0 || limit > 1000 {
@@ -444,12 +378,7 @@ func (s *Store) ListUsageRecords(ctx context.Context, projectID string, limit in
 	return out, rows.Err()
 }
 
-type BudgetState struct {
-	Scope              string `json:"scope"`
-	LimitMinorUnits    int64  `json:"limit_minor_units"`
-	SpentMinorUnits    int64  `json:"spent_minor_units"`
-	ReservedMinorUnits int64  `json:"reserved_minor_units"`
-}
+type BudgetState = storage.BudgetState
 
 func (s *Store) UpsertBudgetLimit(ctx context.Context, scope string, limit int64) error {
 	_, err := s.DB.ExecContext(ctx, `
@@ -478,6 +407,15 @@ func (s *Store) ReserveBudget(ctx context.Context, reservationID, scope string, 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Idempotent: if reservation already exists, treat as success.
+	var existing string
+	err = tx.QueryRowContext(ctx, `SELECT status FROM budget_reservations WHERE id=?`, reservationID).Scan(&existing)
+	if err == nil {
+		return nil
+	}
+	if err != sql.ErrNoRows {
+		return err
+	}
 	var limit int64
 	_ = tx.QueryRowContext(ctx, `SELECT limit_minor_units FROM budget_limits WHERE scope=?`, scope).Scan(&limit)
 	var spent, reserved int64
@@ -560,16 +498,16 @@ func (s *Store) ReleaseBudget(ctx context.Context, reservationID string) error {
 	return tx.Commit()
 }
 
-func (s *Store) ReconcileBudgetReservations(ctx context.Context) error {
+func (s *Store) ReconcileBudgetReservations(ctx context.Context) (int64, error) {
 	// Recompute reserved_minor_units from active reservations (crash recovery).
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx, `SELECT scope, COALESCE(SUM(amount_minor_units),0) FROM budget_reservations WHERE status='reserved' GROUP BY scope`)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	active := map[string]int64{}
 	for rows.Next() {
@@ -577,21 +515,30 @@ func (s *Store) ReconcileBudgetReservations(ctx context.Context) error {
 		var sum int64
 		if err := rows.Scan(&scope, &sum); err != nil {
 			rows.Close()
-			return err
+			return 0, err
 		}
 		active[scope] = sum
 	}
 	rows.Close()
-	// zero scopes with no active reservations but nonzero reserved
-	if _, err := tx.ExecContext(ctx, `UPDATE budget_spend SET reserved_minor_units=0, updated_at=datetime('now') WHERE scope NOT IN (SELECT scope FROM budget_reservations WHERE status='reserved' GROUP BY scope) AND reserved_minor_units != 0`); err != nil {
-		return err
+	var changed int64
+	res, err := tx.ExecContext(ctx, `UPDATE budget_spend SET reserved_minor_units=0, updated_at=datetime('now') WHERE scope NOT IN (SELECT scope FROM budget_reservations WHERE status='reserved' GROUP BY scope) AND reserved_minor_units != 0`)
+	if err != nil {
+		return 0, err
 	}
+	n, _ := res.RowsAffected()
+	changed += n
 	for scope, sum := range active {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO budget_spend(scope, spent_minor_units, reserved_minor_units) VALUES(?,0,?) ON CONFLICT(scope) DO UPDATE SET reserved_minor_units=excluded.reserved_minor_units, updated_at=datetime('now')`, scope, sum); err != nil {
-			return err
+		res, err := tx.ExecContext(ctx, `INSERT INTO budget_spend(scope, spent_minor_units, reserved_minor_units) VALUES(?,0,?) ON CONFLICT(scope) DO UPDATE SET reserved_minor_units=excluded.reserved_minor_units, updated_at=datetime('now') WHERE budget_spend.reserved_minor_units != excluded.reserved_minor_units`, scope, sum)
+		if err != nil {
+			return 0, err
 		}
+		n, _ := res.RowsAffected()
+		changed += n
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return changed, nil
 }
 
 func (s *Store) ExpireBudgetReservations(ctx context.Context, olderThan time.Duration) (int64, error) {

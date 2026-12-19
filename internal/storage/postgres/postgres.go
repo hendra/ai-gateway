@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ai-gateway/ai-gateway/internal/storage"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -142,20 +143,7 @@ func nullIfEmpty(v string) any {
 	return v
 }
 
-type UsageRecord struct {
-	RequestID        string
-	ProjectID        string
-	Provider         string
-	Model            string
-	PromptTokens     int
-	CompletionTokens int
-	TotalTokens      int
-	CostMinorUnits   int64
-	CostKnown        bool
-	Currency         string
-	Outcome          string
-	Simulated        bool
-}
+type UsageRecord = storage.UsageRecord
 
 func (s *Store) RecordUsage(ctx context.Context, r UsageRecord) error {
 	if r.Currency == "" {
@@ -175,16 +163,7 @@ func (s *Store) RecordUsage(ctx context.Context, r UsageRecord) error {
 	return err
 }
 
-type TraceRecord struct {
-	RequestID      string
-	ProjectID      string
-	Route          string
-	RequestedModel string
-	Provider       string
-	Model          string
-	Outcome        string
-	AttemptsJSON   string
-}
+type TraceRecord = storage.TraceRecord
 
 func (s *Store) RecordTrace(ctx context.Context, t TraceRecord) error {
 	_, err := s.DB.ExecContext(ctx, `
@@ -202,15 +181,7 @@ func (s *Store) GetTrace(ctx context.Context, requestID string) (TraceRecord, er
 	return t, err
 }
 
-type UsageSummary struct {
-	Requests         int64 `json:"requests"`
-	PromptTokens     int64 `json:"prompt_tokens"`
-	CompletionTokens int64 `json:"completion_tokens"`
-	TotalTokens      int64 `json:"total_tokens"`
-	CostMinorUnits   int64 `json:"estimated_cost_minor_units"`
-	PricedRequests   int64 `json:"priced_requests"`
-	UnpricedRequests int64 `json:"unpriced_requests"`
-}
+type UsageSummary = storage.UsageSummary
 
 func (s *Store) UsageSummary(ctx context.Context) (UsageSummary, error) {
 	var out UsageSummary
@@ -223,21 +194,7 @@ func (s *Store) UsageSummary(ctx context.Context) (UsageSummary, error) {
 	return out, err
 }
 
-type UsageRecordRow struct {
-	RequestID        string `json:"request_id"`
-	ProjectID        string `json:"project_id"`
-	Provider         string `json:"provider"`
-	Model            string `json:"model"`
-	PromptTokens     int64  `json:"prompt_tokens"`
-	CompletionTokens int64  `json:"completion_tokens"`
-	TotalTokens      int64  `json:"total_tokens"`
-	CostMinorUnits   int64  `json:"estimated_cost_minor_units"`
-	CostKnown        bool   `json:"cost_known"`
-	Currency         string `json:"currency"`
-	Outcome          string `json:"outcome"`
-	Simulated        bool   `json:"simulated"`
-	CreatedAt        string `json:"created_at"`
-}
+type UsageRecordRow = storage.UsageRecordRow
 
 func (s *Store) ListUsageRecords(ctx context.Context, projectID string, limit int) ([]UsageRecordRow, error) {
 	if limit <= 0 || limit > 1000 {
@@ -272,16 +229,7 @@ func (s *Store) ListUsageRecords(ctx context.Context, projectID string, limit in
 	return out, rows.Err()
 }
 
-type APIKey struct {
-	ID        string
-	ProjectID string
-	Name      string
-	Prefix    string
-	KeyHash   string
-	CreatedAt string
-	RevokedAt string
-	ExpiresAt string
-}
+type APIKey = storage.APIKey
 
 func (s *Store) CreateProject(ctx context.Context, id, name string) error {
 	_, err := s.DB.ExecContext(ctx, `INSERT INTO projects(id,name) VALUES($1,$2) ON CONFLICT (id) DO NOTHING`, id, name)
@@ -398,11 +346,7 @@ func (s *Store) RotateAPIKey(ctx context.Context, oldID string, newKey APIKey) (
 	return newKey, nil
 }
 
-type Project struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	CreatedAt string `json:"created_at"`
-}
+type Project = storage.Project
 
 func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, created_at FROM projects ORDER BY created_at DESC`)
@@ -423,17 +367,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 	return out, rows.Err()
 }
 
-type AuditLog struct {
-	ID         string `json:"id"`
-	ActorType  string `json:"actor_type"`
-	ActorID    string `json:"actor_id"`
-	Action     string `json:"action"`
-	TargetType string `json:"target_type"`
-	TargetID   string `json:"target_id"`
-	ProjectID  string `json:"project_id"`
-	Metadata   string `json:"metadata_json"`
-	CreatedAt  string `json:"created_at"`
-}
+type AuditLog = storage.AuditLog
 
 func (s *Store) RecordAuditLog(ctx context.Context, a AuditLog) error {
 	if a.Metadata == "" {
@@ -466,12 +400,7 @@ func (s *Store) ListAuditLogs(ctx context.Context, limit int) ([]AuditLog, error
 	return out, rows.Err()
 }
 
-type BudgetState struct {
-	Scope              string `json:"scope"`
-	LimitMinorUnits    int64  `json:"limit_minor_units"`
-	SpentMinorUnits    int64  `json:"spent_minor_units"`
-	ReservedMinorUnits int64  `json:"reserved_minor_units"`
-}
+type BudgetState = storage.BudgetState
 
 func (s *Store) UpsertBudgetLimit(ctx context.Context, scope string, limit int64) error {
 	_, err := s.DB.ExecContext(ctx, `INSERT INTO budget_limits(scope, limit_minor_units, updated_at) VALUES($1,$2,now()) ON CONFLICT(scope) DO UPDATE SET limit_minor_units=excluded.limit_minor_units, updated_at=now()`, scope, limit)

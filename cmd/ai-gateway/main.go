@@ -291,7 +291,7 @@ func runStart(args []string) {
 					os.Exit(1)
 				}
 			}
-			if err := store.ReconcileBudgetReservations(context.Background()); err != nil {
+			if _, err := store.ReconcileBudgetReservations(context.Background()); err != nil {
 				fmt.Fprintf(os.Stderr, "budget reconcile error: %v\n", err)
 				os.Exit(1)
 			}
@@ -435,6 +435,10 @@ func runStart(args []string) {
 					fmt.Fprintf(os.Stderr, "budget init error: %v\n", err)
 					os.Exit(1)
 				}
+			}
+			if _, err := store.ReconcileBudgetReservations(context.Background()); err != nil {
+				fmt.Fprintf(os.Stderr, "budget reconcile error: %v\n", err)
+				os.Exit(1)
 			}
 			ttl := time.Duration(cfg.Budgets.ReservationTTLSec) * time.Second
 			if ttl <= 0 {
