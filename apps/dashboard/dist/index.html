@@ -1,12 +1,270 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AI Gateway Dashboard</title>
-    <script type="module" crossorigin src="/dashboard/assets/index-DAeslHNT.js"></script>
-  </head>
-  <body>
-    <div id="root"></div>
-  </body>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Gateway Dashboard</title>
+  <style>
+    :root { --bg:#f6f7f9; --card:#fff; --text:#1c2430; --muted:#5c6778; --line:#d9e0e8; --accent:#0b6bcb; --danger:#b42318; --ok:#16794a; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; background:var(--bg); color:var(--text); }
+    header { padding:16px 20px; background:#fff; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; gap:12px; }
+    h1 { margin:0; font-size:20px; }
+    .sub { color:var(--muted); font-size:13px; }
+    main { max-width:1200px; margin:0 auto; padding:20px; display:grid; gap:16px; }
+    .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:16px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+    h2 { margin:0 0 12px 0; font-size:16px; }
+    label { display:block; font-size:13px; color:var(--muted); margin-bottom:4px; }
+    input, select { width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--text); }
+    button { padding:9px 12px; border:1px solid var(--accent); background:var(--accent); color:#fff; border-radius:8px; cursor:pointer; font-size:13px; }
+    button.secondary { background:#fff; color:var(--text); border-color:var(--line); }
+    button.danger { background:#fff; color:var(--danger); border-color:#f2c7c4; }
+    .row { display:flex; gap:8px; align-items:end; flex-wrap:wrap; }
+    .row > * { flex:1; min-width:140px; }
+    .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; word-break:break-word; }
+    th { color:var(--muted); font-weight:600; }
+    .muted { color:var(--muted); }
+    .stat { font-size:28px; font-weight:700; margin-top:4px; }
+    .ok { color:var(--ok); }
+    .err { color:var(--danger); white-space:pre-wrap; font-size:13px; }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; background:#eef4fb; font-size:12px; }
+    pre { background:#f8fafc; border:1px solid var(--line); padding:10px; border-radius:8px; overflow:auto; font-size:12px; }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>AI Gateway Dashboard</h1>
+      <div class="sub">Admin view for projects, keys, usage, traces, and health.</div>
+    </div>
+    <div class="row" style="max-width:520px;">
+      <div>
+        <label for="token">Admin token or session token</label>
+        <input id="token" type="password" placeholder="Enter admin token" />
+      </div>
+      <div style="flex:0; min-width:auto;">
+        <label>&nbsp;</label>
+        <button id="loginBtn">Login</button>
+      </div>
+      <div style="flex:0; min-width:auto;">
+        <label>&nbsp;</label>
+        <button id="logoutBtn" class="secondary">Logout</button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <div id="msg" class="err"></div>
+    <div class="grid">
+      <div class="card"><h2>Health</h2><div id="health" class="muted">Loading...</div></div>
+      <div class="card"><h2>Usage summary</h2><div id="usage" class="muted">Login to load.</div></div>
+      <div class="card"><h2>Quick actions</h2><div class="actions">
+        <button class="secondary" id="refreshBtn">Refresh all</button>
+      </div><div class="muted" style="margin-top:10px;">Session token is stored in this page only.</div></div>
+    </div>
+
+    <div class="card">
+      <h2>Projects</h2>
+      <div class="row">
+        <div><label for="projectId">Project ID</label><input id="projectId" placeholder="project-a" /></div>
+        <div><label for="projectName">Name</label><input id="projectName" placeholder="Project A" /></div>
+        <div style="flex:0;min-width:auto;"><label>&nbsp;</label><button id="createProjectBtn">Create project</button></div>
+      </div>
+      <div id="projects" class="muted" style="margin-top:12px;">Login to load.</div>
+    </div>
+
+    <div class="card">
+      <h2>API keys</h2>
+      <div class="row">
+        <div><label for="keyProject">Project ID</label><input id="keyProject" placeholder="project-a" /></div>
+        <div><label for="keyName">Key name</label><input id="keyName" placeholder="backend-prod" /></div>
+        <div><label for="keyTTL">TTL hours (optional)</label><input id="keyTTL" type="number" min="0" placeholder="0" /></div>
+        <div style="flex:0;min-width:auto;"><label>&nbsp;</label><button id="createKeyBtn">Create key</button></div>
+      </div>
+      <div id="newKey" style="margin-top:10px;"></div>
+      <div id="keys" class="muted" style="margin-top:12px;">Login to load.</div>
+    </div>
+
+    <div class="card">
+      <h2>Usage records</h2>
+      <div class="row">
+        <div><label for="usageProject">Project filter (optional)</label><input id="usageProject" placeholder="project-a" /></div>
+        <div><label for="usageLimit">Limit</label><input id="usageLimit" type="number" min="1" value="50" /></div>
+        <div style="flex:0;min-width:auto;"><label>&nbsp;</label><button id="loadUsageBtn" class="secondary">Load usage</button></div>
+      </div>
+      <div id="usageRows" class="muted" style="margin-top:12px;">Login to load.</div>
+    </div>
+
+    <div class="card">
+      <h2>Trace lookup</h2>
+      <div class="row">
+        <div><label for="traceId">Request/trace ID</label><input id="traceId" placeholder="req_..." /></div>
+        <div style="flex:0;min-width:auto;"><label>&nbsp;</label><button id="loadTraceBtn" class="secondary">Load trace</button></div>
+      </div>
+      <pre id="traceOut" style="margin-top:12px;">No trace loaded.</pre>
+    </div>
+
+    <div class="card">
+      <h2>Audit logs</h2>
+      <div class="row">
+        <div><label for="auditLimit">Limit</label><input id="auditLimit" type="number" min="1" value="50" /></div>
+        <div style="flex:0;min-width:auto;"><label>&nbsp;</label><button id="loadAuditBtn" class="secondary">Load audit logs</button></div>
+      </div>
+      <div id="audit" class="muted" style="margin-top:12px;">Login to load.</div>
+    </div>
+  </main>
+  <script>
+    const state = { token: localStorage.getItem('aigw_admin_token') || '' };
+    const $ = (id) => document.getElementById(id);
+    $('token').value = state.token;
+    function setMsg(text, ok) { const el = $('msg'); el.textContent = text || ''; el.className = ok ? 'ok' : 'err'; }
+    function authHeaders() { return state.token ? { 'Authorization': 'Bearer ' + state.token, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }; }
+    async function api(path, opts) {
+      const res = await fetch(path, Object.assign({ headers: authHeaders() }, opts || {}));
+      const text = await res.text();
+      let body = text;
+      try { body = text ? JSON.parse(text) : null; } catch (_) {}
+      if (!res.ok) {
+        const msg = body && body.error && body.error.message ? body.error.message : (typeof body === 'string' ? body : JSON.stringify(body));
+        throw new Error(res.status + ' ' + msg);
+      }
+      return body;
+    }
+    function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+    function table(headers, rows) {
+      return '<table><thead><tr>' + headers.map(h => '<th>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' +
+        rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+    }
+    async function loadHealth() {
+      try {
+        const h = await fetch('/healthz').then(r => r.json());
+        $('health').innerHTML = '<div class="pill">status: ' + esc(h.status || 'unknown') + '</div>';
+      } catch (e) { $('health').innerHTML = '<span class="err">' + esc(e.message) + '</span>'; }
+    }
+    async function loadUsageSummary() {
+      try {
+        const u = await api('/v1/usage/summary');
+        $('usage').innerHTML = '<div class="grid" style="grid-template-columns:repeat(2,1fr);gap:8px;">'
+          + '<div><div class="muted">Requests</div><div class="stat">' + esc(u.requests) + '</div></div>'
+          + '<div><div class="muted">Total tokens</div><div class="stat">' + esc(u.total_tokens) + '</div></div>'
+          + '<div><div class="muted">Cost (minor units)</div><div class="stat">' + esc(u.estimated_cost_minor_units) + '</div></div>'
+          + '<div><div class="muted">Priced/unpriced</div><div class="stat" style="font-size:20px;">' + esc(u.priced_requests) + ' / ' + esc(u.unpriced_requests) + '</div></div></div>';
+      } catch (e) { $('usage').innerHTML = '<span class="err">' + esc(e.message) + '</span>'; }
+    }
+    async function loadProjects() {
+      try {
+        const res = await api('/v1/admin/projects');
+        const items = res.data || [];
+        if (!items.length) { $('projects').innerHTML = '<span class="muted">No projects.</span>'; return; }
+        $('projects').innerHTML = table(['ID','Name','Created'], items.map(p => [esc(p.id), esc(p.name), esc(p.created_at)]));
+      } catch (e) { $('projects').innerHTML = '<span class="err">' + esc(e.message) + '</span>'; }
+    }
+    async function loadKeys() {
+      try {
+        const res = await api('/v1/admin/keys');
+        const items = res.data || [];
+        if (!items.length) { $('keys').innerHTML = '<span class="muted">No keys.</span>'; return; }
+        $('keys').innerHTML = table(['ID','Project','Name','Prefix','Status','Expires','Actions'], items.map(k => {
+          const status = k.revoked_at ? 'revoked' : (k.expires_at ? 'active/expiring' : 'active');
+          const actions = k.revoked_at ? '<span class="muted">-</span>' :
+            '<button class="secondary" onclick="rotateKey(\'' + esc(k.id) + '\')">Rotate</button> ' +
+            '<button class="danger" onclick="revokeKey(\'' + esc(k.id) + '\')">Revoke</button>';
+          return [esc(k.id), esc(k.project_id), esc(k.name), esc(k.prefix), esc(status), esc(k.expires_at || ''), actions];
+        }));
+      } catch (e) { $('keys').innerHTML = '<span class="err">' + esc(e.message) + '</span>'; }
+    }
+    async function loadUsageRows() {
+      try {
+        const project = $('usageProject').value.trim();
+        const limit = $('usageLimit').value || '50';
+        const q = new URLSearchParams({limit});
+        if (project) q.set('project_id', project);
+        const res = await api('/v1/usage/export?' + q.toString());
+        const items = res.data || [];
+        if (!items.length) { $('usageRows').innerHTML = '<span class="muted">No usage records.</span>'; return; }
+        $('usageRows').innerHTML = table(['Time','Request','Project','Provider','Model','Tokens','Cost','Known','Outcome'], items.map(r => [esc(r.created_at), esc(r.request_id), esc(r.project_id), esc(r.provider), esc(r.model), esc(r.total_tokens), esc(r.estimated_cost_minor_units), esc(r.cost_known), esc(r.outcome)]));
+      } catch (e) { $('usageRows').innerHTML = '<span class="err">' + esc(e.message) + '</span>'; }
+    }
+    async function loadAudit() {
+      try {
+        const limit = $('auditLimit').value || '50';
+        const res = await api('/v1/admin/audit-logs?limit=' + encodeURIComponent(limit));
+        const items = res.data || [];
+        if (!items.length) { $('audit').innerHTML = '<span class="muted">No audit logs.</span>'; return; }
+        $('audit').innerHTML = table(['Time','Action','Target','Project','Actor','Metadata'], items.map(a => [esc(a.created_at), esc(a.action), esc(a.target_type + ':' + a.target_id), esc(a.project_id), esc(a.actor_type), '<code>' + esc(a.metadata_json) + '</code>']));
+      } catch (e) { $('audit').innerHTML = '<span class="err">' + esc(e.message) + '</span>'; }
+    }
+    async function refreshAll() {
+      await loadHealth();
+      if (!state.token) return;
+      await Promise.all([loadUsageSummary(), loadProjects(), loadKeys(), loadUsageRows(), loadAudit()]);
+    }
+    $('loginBtn').onclick = async () => {
+      const token = $('token').value.trim();
+      if (!token) { setMsg('Enter an admin token.'); return; }
+      setMsg('');
+      try {
+        const res = await api('/v1/admin/login', { method:'POST', body: JSON.stringify({token}) });
+        state.token = res.session_token;
+        localStorage.setItem('aigw_admin_token', state.token);
+        $('token').value = state.token;
+        setMsg('Logged in. Session token stored in this page.', true);
+        await refreshAll();
+      } catch (e) {
+        // maybe user entered a session token directly
+        state.token = token;
+        localStorage.setItem('aigw_admin_token', state.token);
+        try { await refreshAll(); setMsg('Using provided token.', true); }
+        catch (e2) { setMsg('Login failed: ' + e.message); }
+      }
+    };
+    $('logoutBtn').onclick = async () => {
+      try { await api('/v1/admin/logout', { method:'POST', body:'{}' }); } catch (_) {}
+      state.token = '';
+      localStorage.removeItem('aigw_admin_token');
+      $('token').value = '';
+      setMsg('Logged out.', true);
+    };
+    $('refreshBtn').onclick = () => refreshAll().catch(e => setMsg(e.message));
+    $('createProjectBtn').onclick = async () => {
+      try {
+        await api('/v1/admin/projects', { method:'POST', body: JSON.stringify({id:$('projectId').value.trim(), name:$('projectName').value.trim()}) });
+        setMsg('Project created.', true); $('projectId').value=''; $('projectName').value=''; await loadProjects();
+      } catch (e) { setMsg(e.message); }
+    };
+    $('createKeyBtn').onclick = async () => {
+      try {
+        const payload = { project_id:$('keyProject').value.trim(), name:$('keyName').value.trim() };
+        const ttl = parseInt($('keyTTL').value || '0', 10); if (ttl > 0) payload.ttl_hours = ttl;
+        const res = await api('/v1/admin/keys', { method:'POST', body: JSON.stringify(payload) });
+        $('newKey').innerHTML = '<div class="ok">New key (copy now): <code>' + esc(res.key) + '</code></div>';
+        setMsg('Key created.', true); await loadKeys();
+      } catch (e) { setMsg(e.message); }
+    };
+    window.rotateKey = async (id) => {
+      if (!confirm('Rotate key ' + id + '? The old key will be revoked.')) return;
+      try {
+        const res = await api('/v1/admin/keys/' + encodeURIComponent(id) + '/rotate', { method:'POST', body:'{}' });
+        $('newKey').innerHTML = '<div class="ok">Rotated key (copy now): <code>' + esc(res.key) + '</code> (old: ' + esc(res.rotated_from) + ')</div>';
+        setMsg('Key rotated.', true); await loadKeys();
+      } catch (e) { setMsg(e.message); }
+    };
+    window.revokeKey = async (id) => {
+      if (!confirm('Revoke key ' + id + '?')) return;
+      try { await api('/v1/admin/keys/' + encodeURIComponent(id) + '/revoke', { method:'POST', body:'{}' }); setMsg('Key revoked.', true); await loadKeys(); }
+      catch (e) { setMsg(e.message); }
+    };
+    $('loadUsageBtn').onclick = () => loadUsageRows().catch(e => setMsg(e.message));
+    $('loadAuditBtn').onclick = () => loadAudit().catch(e => setMsg(e.message));
+    $('loadTraceBtn').onclick = async () => {
+      try { const id = $('traceId').value.trim(); if (!id) { setMsg('Enter a trace ID.'); return; } const res = await api('/v1/traces/' + encodeURIComponent(id)); $('traceOut').textContent = JSON.stringify(res, null, 2); setMsg('Trace loaded.', true); }
+      catch (e) { $('traceOut').textContent = e.message; setMsg(e.message); }
+    };
+    loadHealth();
+    if (state.token) { refreshAll().catch(() => {}); }
+  </script>
+</body>
 </html>
