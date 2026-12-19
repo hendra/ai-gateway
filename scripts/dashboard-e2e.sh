@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GO_BIN="${GO_BIN:-$(command -v go || echo /usr/local/go/bin/go)}"
 TMPDIR_BASE="${TMPDIR:-/tmp}/ai-gateway-e2e"
 mkdir -p "$TMPDIR_BASE"
 BIN="$TMPDIR_BASE/ai-gateway-e2e"
@@ -31,7 +32,7 @@ routes:
         model: mock-model
 YAML
 
-CGO_ENABLED=0 /usr/local/go/bin/go build -o "$BIN" "$ROOT/cmd/ai-gateway"
+CGO_ENABLED=0 "$GO_BIN" build -o "$BIN" "$ROOT/cmd/ai-gateway"
 "$BIN" start --config "$CFG" >"$LOG" 2>&1 &
 PID=$!
 cleanup() { kill "$PID" >/dev/null 2>&1 || true; wait "$PID" >/dev/null 2>&1 || true; }

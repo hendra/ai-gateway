@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+GO_BIN="${GO_BIN:-$(command -v go || echo /usr/local/go/bin/go)}"
 cd "$ROOT"
 
 echo "== Go microbenchmarks =="
@@ -38,7 +39,7 @@ routes:
       - provider: mock
         model: mock-model
 YAML
-CGO_ENABLED=0 /usr/local/go/bin/go build -o "$BIN" ./cmd/ai-gateway
+CGO_ENABLED=0 "$GO_BIN" build -o "$BIN" ./cmd/ai-gateway
 "$BIN" start --config "$CFG" >"$TMPDIR_BASE/aigw-bench.log" 2>&1 &
 PID=$!
 cleanup() { kill "$PID" >/dev/null 2>&1 || true; wait "$PID" >/dev/null 2>&1 || true; }
